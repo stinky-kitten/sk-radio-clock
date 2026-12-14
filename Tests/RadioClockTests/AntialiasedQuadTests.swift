@@ -41,13 +41,12 @@ func antialiasedQuadKnownAreas(_ quad: DrawingQuad, _ expected: [Int]) throws {
   let reversed = DrawingQuad(vertices: [vertices[0], vertices[3], vertices[2], vertices[1]])
   for winding in [quad, reversed] {
     var pixels = Array(repeating: quadBlack, count: 16)
-    try pixels.withUnsafeMutableBufferPointer { framebuffer in
+    try pixels.withTestDrawingBuffers(for: quadFramebufferSize) { framebuffer, scratch in
       var context = try #require(
-        DrawingContext(framebuffer: framebuffer, contextSize: quadFramebufferSize, pixelFormat: .bgrx8888))
+        DrawingContext(
+          framebuffer: framebuffer, scratch: scratch, contextSize: quadFramebufferSize, pixelFormat: .bgrx8888))
       context.fillColor = .blue
-      var row = InlineArray<4, UInt8>(repeating: 0)
-      var scratch = row.mutableSpan
-      #expect(context.fillAntialiasedQuad(winding, coverageRow: &scratch))
+      #expect(context.fillAntialiasedQuad(winding) == true)
     }
     #expect(pixels == expected.map { quadBlack | UInt32($0) })
   }
@@ -57,13 +56,12 @@ func antialiasedQuadKnownAreas(_ quad: DrawingQuad, _ expected: [Int]) throws {
 func antialiasedQuadAreaConservation() throws {
   let quad = makeQuad((0.25, 0.375), (3.625, 0.75), (3.25, 3.375), (0.625, 2.875))
   var pixels = Array(repeating: quadBlack, count: 16)
-  try pixels.withUnsafeMutableBufferPointer { framebuffer in
+  try pixels.withTestDrawingBuffers(for: quadFramebufferSize) { framebuffer, scratch in
     var context = try #require(
-      DrawingContext(framebuffer: framebuffer, contextSize: quadFramebufferSize, pixelFormat: .bgrx8888))
+      DrawingContext(
+        framebuffer: framebuffer, scratch: scratch, contextSize: quadFramebufferSize, pixelFormat: .bgrx8888))
     context.fillColor = .blue
-    var row = InlineArray<4, UInt8>(repeating: 0)
-    var scratch = row.mutableSpan
-    #expect(context.fillAntialiasedQuad(quad, coverageRow: &scratch))
+    #expect(context.fillAntialiasedQuad(quad) == true)
   }
   let area = Float(pixels.reduce(0) { $0 + ($1 & 255) }) / 255
   // Splitting along the first-to-third vertex diagonal gives areas 9/2 and 51/16.
@@ -85,15 +83,13 @@ func antialiasedQuadAreaConservation() throws {
 func antialiasedQuadNoOp(_ quad: DrawingQuad) throws {
   let background: UInt32 = 0xff40_3020
   var pixels = Array(repeating: background, count: 16)
-  try pixels.withUnsafeMutableBufferPointer { framebuffer in
+  try pixels.withTestDrawingBuffers(for: quadFramebufferSize) { framebuffer, scratch in
     var context = try #require(
       DrawingContext(
-        framebuffer: framebuffer, contextSize: quadFramebufferSize, pixelFormat: .bgrx8888,
+        framebuffer: framebuffer, scratch: scratch, contextSize: quadFramebufferSize, pixelFormat: .bgrx8888,
         renderDeadline: RenderDeadline(timeUs: 100)))
-    var row = InlineArray<4, UInt8>(repeating: 0)
-    var scratch = row.mutableSpan
     RenderHostTime.withTimestamps([100]) {
-      #expect(context.fillAntialiasedQuad(quad, coverageRow: &scratch))
+      #expect(context.fillAntialiasedQuad(quad) == true)
       #expect(context.status == .active && RenderHostTime.readCount == 0)
     }
   }
@@ -105,13 +101,12 @@ func antialiasedQuadAlpha() throws {
   let background: UInt32 = 0xff00_00ff
   var pixels = Array(repeating: background, count: 16)
   let quad = makeQuad((0.5, 0), (2.25, 0), (2.25, 1), (0.5, 1))
-  try pixels.withUnsafeMutableBufferPointer { framebuffer in
+  try pixels.withTestDrawingBuffers(for: quadFramebufferSize) { framebuffer, scratch in
     var context = try #require(
-      DrawingContext(framebuffer: framebuffer, contextSize: quadFramebufferSize, pixelFormat: .bgrx8888))
+      DrawingContext(
+        framebuffer: framebuffer, scratch: scratch, contextSize: quadFramebufferSize, pixelFormat: .bgrx8888))
     context.fillColor = PixelColor32(rawValue: 0x80ff_0000)
-    var row = InlineArray<4, UInt8>(repeating: 0)
-    var scratch = row.mutableSpan
-    #expect(context.fillAntialiasedQuad(quad, coverageRow: &scratch))
+    #expect(context.fillAntialiasedQuad(quad) == true)
   }
   // Coverage bytes [128, 255, 64] yield effective alphas [64, 128, 32].
   #expect(Array(pixels.prefix(4)) == [0xff40_00bf, 0xff80_007f, 0xff20_00df, background])
@@ -126,18 +121,16 @@ func antialiasedQuadAlpha() throws {
   ])
 func antialiasedQuadDeadline(_ quad: DrawingQuad, _ firstRow: [Int]) throws {
   var pixels = Array(repeating: quadBlack, count: 16)
-  try pixels.withUnsafeMutableBufferPointer { framebuffer in
+  try pixels.withTestDrawingBuffers(for: quadFramebufferSize) { framebuffer, scratch in
     var context = try #require(
       DrawingContext(
-        framebuffer: framebuffer, contextSize: quadFramebufferSize, pixelFormat: .bgrx8888,
+        framebuffer: framebuffer, scratch: scratch, contextSize: quadFramebufferSize, pixelFormat: .bgrx8888,
         renderDeadline: RenderDeadline(timeUs: 100)))
     context.fillColor = .blue
-    var row = InlineArray<4, UInt8>(repeating: 0)
-    var scratch = row.mutableSpan
     RenderHostTime.withTimestamps([99, 100]) {
-      #expect(!context.fillAntialiasedQuad(quad, coverageRow: &scratch))
+      #expect(context.fillAntialiasedQuad(quad) == false)
       #expect(context.status == .deadlineExceeded && RenderHostTime.readCount == 2)
-      #expect(!context.fillAntialiasedQuad(quad, coverageRow: &scratch))
+      #expect(context.fillAntialiasedQuad(quad) == false)
       #expect(RenderHostTime.readCount == 2)
     }
   }

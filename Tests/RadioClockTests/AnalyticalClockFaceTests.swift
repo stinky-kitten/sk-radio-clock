@@ -645,11 +645,12 @@ private func faceRender(
   var storage = prefix + (initial ?? Array(repeating: faceSentinel, count: 4096)) + suffix
   var completed = false
   var reads = 0
-  storage.withUnsafeMutableBufferPointer { buffer in
+  storage.withTestDrawingBuffers(for: PixelSize(width: 64, height: 64)) { buffer, scratch in
     let framebuffer = UnsafeMutableBufferPointer(start: buffer.baseAddress!.advanced(by: 4), count: 4096)
     RenderHostTime.withTimestamps(times ?? Array(repeating: 1, count: 512)) {
       var context = DrawingContext(
-        framebuffer: framebuffer, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888,
+        framebuffer: framebuffer, scratch: scratch, contextSize: PixelSize(width: 64, height: 64),
+        pixelFormat: .bgrx8888,
         renderDeadline: RenderDeadline(timeUs: deadline))!
       completed =
         AnalyticalClockFace(
@@ -885,9 +886,9 @@ private func expectSceneLabels(_ pixels: [UInt32], _ scene: FaceScene) throws {
   var reference = Array(repeating: UInt32(0xff00_0000), count: 4096)
   let bytes = scene.time.withUTF8Buffer { Array($0) }
   #expect(bytes.count == 5)
-  try reference.withUnsafeMutableBufferPointer { buffer in
+  try reference.withTestDrawingBuffers(for: PixelSize(width: 64, height: 64)) { buffer, scratch in
     var context = DrawingContext(
-      framebuffer: buffer, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
+      framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
     context.drawString(
       scene.date, font: PixelOperator8Font.self,
       atPen: PixelPoint(x: scene.dateX, y: 53), color: .purple,

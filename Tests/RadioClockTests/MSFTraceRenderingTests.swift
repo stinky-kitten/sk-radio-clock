@@ -153,10 +153,11 @@ private func traceBuffer(_ draw: (inout DrawingContext) -> Void) -> [UInt32] {
   let prefix: [UInt32] = [0xdead_beef, 0xcafe_babe, 0x1122_3344, 0x5566_7788]
   let suffix: [UInt32] = [0x99aa_bbcc, 0xddee_ff00, 0xface_feed, 0xbaad_f00d]
   var storage = prefix + Array(repeating: traceSentinel, count: 4096) + suffix
-  storage.withUnsafeMutableBufferPointer { buffer in
+  storage.withTestDrawingBuffers(for: PixelSize(width: 64, height: 64)) { buffer, scratch in
     var context = DrawingContext(
       framebuffer: UnsafeMutableBufferPointer(
-        start: buffer.baseAddress!.advanced(by: 4), count: 4096), contextSize: PixelSize(width: 64, height: 64),
+        start: buffer.baseAddress!.advanced(by: 4), count: 4096), scratch: scratch,
+      contextSize: PixelSize(width: 64, height: 64),
       pixelFormat: .bgrx8888)!
     draw(&context)
   }

@@ -119,9 +119,9 @@ func analogueUnknown() {
 func analogueRedrawClearsHandPixels() {
   let unknown = analogueSnapshot(0, 0, 0, unknown: true)
   let expected = renderAnalogue(unknown)
-  withAnalogue { face, output in
+  withAnalogue { face, output, scratch in
     var context = DrawingContext(
-      framebuffer: output, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
+      framebuffer: output, scratch: scratch, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
     #expect(face.render(into: &context, displaySnapshot: analogueSnapshot(12, 0, 0)))
     #expect(output[31 * 64 + 31] == PixelColor32.black.xrgb8888)
     #expect(face.render(into: &context, displaySnapshot: unknown))
@@ -131,11 +131,11 @@ func analogueRedrawClearsHandPixels() {
 
 @Test("The analogue face is usable through the existing Renderer")
 func analogueRenderer() {
-  withAnalogue { face, output in
+  withAnalogue { face, output, scratch in
     var request = HUB75RenderRequest(
       generation: 0, framebuffer: output.baseAddress, width: 64, height: 64,
       presentation_time_us: 0, deadline_us: 1000)
-    let renderer = Renderer(clockFace: face)
+    let renderer = Renderer(clockFace: face, scratch: scratch)
     RenderHostTime.withTimestamps(Array(repeating: 0, count: 64 * 20)) {
       #expect(renderer.render(&request, displaySnapshot: analogueSnapshot(12, 0, 0)))
     }
@@ -148,9 +148,9 @@ func analogueRenderer() {
 
 @Test("An expired analogue deadline leaves the framebuffer untouched", arguments: [UInt64(1000), 1001])
 func analogueLateStart(_ now: UInt64) {
-  withAnalogue { face, output in
+  withAnalogue { face, output, scratch in
     var context = DrawingContext(
-      framebuffer: output, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888,
+      framebuffer: output, scratch: scratch, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888,
       renderDeadline: RenderDeadline(timeUs: 1000))!
     RenderHostTime.withTimestamps([now]) {
       #expect(
@@ -162,12 +162,14 @@ func analogueLateStart(_ now: UInt64) {
   }
 }
 
-@Test("Analogue clearing stops before an expired row and skips the dial", arguments: [0, 1, 32, 63])
+@Test("Analogue background stops at its first expired checkpoint and skips the hands", arguments: [0, 1, 32, 63, 64])
 func analogueCancelledRow(_ completedRows: Int) {
-  withAnalogue { face, output in
+  // The first 64 checkpoints belong to the clear, before any dial geometry.
+  let background = Array(repeating: AnalogueClockFace.Theme.standard.backgroundColor.xrgb8888, count: 4096)
+  withAnalogue(timeSource: .ntp) { face, output, scratch in
     let times = Array(repeating: UInt64(999), count: completedRows) + [1000]
     var context = DrawingContext(
-      framebuffer: output, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888,
+      framebuffer: output, scratch: scratch, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888,
       renderDeadline: RenderDeadline(timeUs: 1000))!
     RenderHostTime.withTimestamps(times) {
       #expect(
@@ -176,32 +178,16 @@ func analogueCancelledRow(_ completedRows: Int) {
       #expect(context.status == .deadlineExceeded && RenderHostTime.readCount == times.count)
     }
     for index in output.indices {
-      #expect(output[index] == (index < completedRows * 64 ? PixelColor32.black.xrgb8888 : analogueSentinel))
+      #expect(output[index] == (index < completedRows * 64 ? background[index] : analogueSentinel))
     }
-  }
-}
-
-@Test("Analogue cancellation during the bezel leaves its accepted row and skips later layers")
-func analogueBezelCancellation() {
-  withAnalogue { face, output in
-    var context = DrawingContext(
-      framebuffer: output, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888,
-      renderDeadline: RenderDeadline(timeUs: 1000))!
-    RenderHostTime.withTimestamps(Array(repeating: 999, count: 65) + [1000]) {
-      #expect(!face.render(into: &context, displaySnapshot: analogueSnapshot(12, 0, 0)))
-      #expect(context.status == .deadlineExceeded && RenderHostTime.readCount == 66)
-    }
-    #expect(output[31] > PixelColor32.black.xrgb8888 && output[31] < PixelColor32.gray.xrgb8888)
-    #expect(output[31] == output[32])
-    #expect(output.dropFirst(64).allSatisfy { $0 == PixelColor32.black.xrgb8888 })
   }
 }
 
 @Test("Analogue rejects a drawing context with dimensions that differ from its layout")
 func analogueMismatchedSurface() {
-  withAnalogue { face, output in
+  withAnalogue { face, output, scratch in
     var context = DrawingContext(
-      framebuffer: output, contextSize: PixelSize(width: 63, height: 64), pixelFormat: .bgrx8888,
+      framebuffer: output, scratch: scratch, contextSize: PixelSize(width: 63, height: 64), pixelFormat: .bgrx8888,
       renderDeadline: RenderDeadline(timeUs: 1000))!
     RenderHostTime.withTimestamps([]) {
       #expect(!face.render(into: &context, displaySnapshot: analogueSnapshot(12, 0, 0)))
@@ -260,9 +246,9 @@ private func analogueSnapshot(
 
 private func renderAnalogue(_ snapshot: MSFDisplaySnapshot, timeSource: TimeSource = .msf) -> [UInt32] {
   var result: [UInt32] = []
-  withAnalogue(timeSource: timeSource) { face, output in
+  withAnalogue(timeSource: timeSource) { face, output, scratch in
     var context = DrawingContext(
-      framebuffer: output, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
+      framebuffer: output, scratch: scratch, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
     #expect(face.render(into: &context, displaySnapshot: snapshot))
     #expect(output.allSatisfy { $0 >> 24 == 255 })
     result = Array(output)
@@ -271,15 +257,16 @@ private func renderAnalogue(_ snapshot: MSFDisplaySnapshot, timeSource: TimeSour
 }
 
 private func withAnalogue(
-  timeSource: TimeSource = .msf, _ body: (AnalogueClockFace, UnsafeMutableBufferPointer<UInt32>) -> Void
+  timeSource: TimeSource = .msf,
+  _ body: (AnalogueClockFace, UnsafeMutableBufferPointer<UInt32>, UnsafeMutableBufferPointer<UInt8>) -> Void
 ) {
   var output = Array(repeating: analogueSentinel, count: 4098)
-  output.withUnsafeMutableBufferPointer { outputBuffer in
+  let size = PixelSize(width: 64, height: 64)
+  output.withTestDrawingBuffers(for: size) { outputBuffer, scratch in
     let face = AnalogueClockFace(
-      size: PixelSize(width: 64, height: 64),
-      configuration: ClockConfiguration(timeSource: timeSource, theme: .standard, timeZone: .uk)
+      size: size, configuration: ClockConfiguration(timeSource: timeSource, theme: .standard, timeZone: .uk)
     )
-    body(face, .init(start: outputBuffer.baseAddress!.advanced(by: 1), count: 4096))
+    body(face, .init(start: outputBuffer.baseAddress!.advanced(by: 1), count: 4096), scratch)
   }
   #expect(output.first == analogueSentinel && output.last == analogueSentinel)
 }
@@ -288,10 +275,10 @@ private func withAnalogue(
 func analogueBenchmark() {
   guard ProcessInfo.processInfo.environment["SK_ANALOGUE_BENCHMARK"] == "1" else { return }
   let iterations = 600
-  withAnalogue { face, output in
+  withAnalogue { face, output, scratch in
     let started = DispatchTime.now().uptimeNanoseconds
     var context = DrawingContext(
-      framebuffer: output, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
+      framebuffer: output, scratch: scratch, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
     for frame in 0..<iterations {
       let snapshot = analogueSnapshot(10, 10, frame / 60, UInt32(frame % 60) * 16_666)
       #expect(face.render(into: &context, displaySnapshot: snapshot))
@@ -457,9 +444,10 @@ func analyticalAcquiredUnknownEvidence() {
   let known = analogueSnapshot(3, 15, 30).clockSnapshot
   func timePixels(_ snapshot: ClockSnapshot) -> [UInt32] {
     var pixels = Array(repeating: UInt32(0), count: 4096)
-    pixels.withUnsafeMutableBufferPointer { buffer in
+    pixels.withTestDrawingBuffers(for: PixelSize(width: 64, height: 64)) { buffer, scratch in
       let clockFaceSize = PixelSize(width: 64, height: 64)
-      var context = DrawingContext(framebuffer: buffer, contextSize: clockFaceSize, pixelFormat: .bgrx8888)!
+      var context = DrawingContext(
+        framebuffer: buffer, scratch: scratch, contextSize: clockFaceSize, pixelFormat: .bgrx8888)!
       let completed = AnalyticalClockFace(
         size: clockFaceSize,
         configuration: ClockConfiguration(timeSource: .msf, theme: .standard, timeZone: .uk)

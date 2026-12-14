@@ -17,17 +17,16 @@ extension DrawingContext {
 
     guard alpha < 255 else {
       for y in intersection.minY..<intersection.maxY {
-        guard writeOpaqueSpan(y: y, from: intersection.minX, to: intersection.maxX, color: fillColor)
-        else { return false }
+        guard checkDeadline() else { return false }
+        writeOpaqueSpan(y: y, from: intersection.minX, to: intersection.maxX, color: fillColor)
       }
       return true
     }
 
     for y in intersection.minY..<intersection.maxY {
-      guard
-        writeBlendedSpan(
-          y: y, from: intersection.minX, to: intersection.maxX, color: fillColor, effectiveAlpha: alpha)
-      else { return false }
+      guard checkDeadline() else { return false }
+      writeBlendedSpan(
+        y: y, from: intersection.minX, to: intersection.maxX, color: fillColor, effectiveAlpha: alpha)
     }
     return true
   }
@@ -69,7 +68,7 @@ extension DrawingContext {
       let coverage = rowCoverage(top.coverage)
 
       guard
-        paintRectangleRow(
+        fillRectangleRow(
           y: top.index,
           horizontal: horizontal,
           leadingCoverage: coverage.leading,
@@ -82,7 +81,7 @@ extension DrawingContext {
     // Fully covered interior rows.
     for y in vertical.interior.clamped(to: 0..<contextSize.height) {
       guard
-        paintRectangleRow(
+        fillRectangleRow(
           y: y,
           horizontal: horizontal,
           leadingCoverage: middle.leading,
@@ -97,7 +96,7 @@ extension DrawingContext {
       let coverage = rowCoverage(bottom.coverage)
 
       guard
-        paintRectangleRow(
+        fillRectangleRow(
           y: bottom.index,
           horizontal: horizontal,
           leadingCoverage: coverage.leading,
@@ -114,7 +113,8 @@ extension DrawingContext {
   @discardableResult
   mutating func strokeLine(from start: PixelPoint, to end: PixelPoint) -> Bool {
     guard checkDeadline() else { return false }
-    guard strokeColor.alpha > 0 else { return true }
+    let alpha = UInt8(strokeColor.alpha)
+    guard alpha > 0 else { return true }
 
     var x0 = start.x
     var y0 = start.y
@@ -129,7 +129,10 @@ extension DrawingContext {
     var error = dx + dy
 
     while true {
-      _ = blendPixel(at: PixelPoint(x: x0, y: y0), to: strokeColor)
+      let point = PixelPoint(x: x0, y: y0)
+      if containsPixel(point) {
+        paintPixel(at: y0 * contextSize.width + x0, to: strokeColor, withAlpha: alpha)
+      }
 
       if x0 == x1 && y0 == y1 {
         break
@@ -203,68 +206,54 @@ struct AxisCoverage {
 }
 
 extension DrawingContext {
-  /// Paints a coverage sample after the caller has checked the row deadline.
+  /// Paints a coverage sample at a valid framebuffer offset in an authorised drawing unit.
   @inline(__always)
-  mutating func paintCoveragePixel(
-    at point: PixelPoint,
+  func paintCoveragePixel(
+    at offset: Int,
     to color: PixelColor32,
     coverage: UInt8
-  ) -> Bool {
-    guard coverage > 0, color.alpha > 0 else { return true }
-
-    let alpha = UInt8((UInt32(coverage) * UInt32(color.alpha) + 127) / 255)
-
-    guard alpha > 0 else { return true }
-
-    if alpha == 255 {
-      return setPixel(at: point, to: color)
-    }
-
-    return blendPixel(at: point, to: color, withAlpha: alpha)
+  ) {
+    let alpha = effectiveAlpha(coverage: coverage, paintAlpha: UInt8(color.alpha))
+    guard alpha > 0 else { return }
+    paintPixel(at: offset, to: color, withAlpha: alpha)
   }
 
-  private mutating func paintRectangleRow(
+  private mutating func fillRectangleRow(
     y: Int,
     horizontal: AxisCoverage,
     leadingCoverage: UInt8,
     interiorCoverage: UInt8,
     trailingCoverage: UInt8
   ) -> Bool {
+    guard checkDeadline() else { return false }
     let color = fillColor
 
     let interior = horizontal.interior.clamped(to: 0..<contextSize.width)
     if !interior.isEmpty {
-      guard
-        paintSpan(
-          y: y,
-          from: interior.lowerBound,
-          to: interior.upperBound,
-          coverage: interiorCoverage,
-          operation: .fill
-        )
-      else { return false }
-    } else {
-      guard checkDeadline() else { return false }
+      paintSpan(
+        y: y,
+        from: interior.lowerBound,
+        to: interior.upperBound,
+        coverage: interiorCoverage,
+        operation: .fill
+      )
     }
 
+    let rowOffset = y * contextSize.width
     if let leading = horizontal.leading, leading.index < contextSize.width {
-      guard
-        paintCoveragePixel(
-          at: PixelPoint(x: leading.index, y: y),
-          to: color,
-          coverage: leadingCoverage
-        )
-      else { return false }
+      paintCoveragePixel(
+        at: rowOffset + leading.index,
+        to: color,
+        coverage: leadingCoverage
+      )
     }
 
     if let trailing = horizontal.trailing, trailing.index < contextSize.width {
-      guard
-        paintCoveragePixel(
-          at: PixelPoint(x: trailing.index, y: y),
-          to: color,
-          coverage: trailingCoverage
-        )
-      else { return false }
+      paintCoveragePixel(
+        at: rowOffset + trailing.index,
+        to: color,
+        coverage: trailingCoverage
+      )
     }
 
     return true

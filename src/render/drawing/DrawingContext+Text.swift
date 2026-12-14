@@ -17,32 +17,21 @@ extension DrawingContext {
     guard checkDeadline() else { return pen }
 
     F.withCoverage(for: glyph) { pixelValues in
-      var index = 0
-
       for glyphY in 0..<glyph.height {
         let y = pen.y + glyph.top + glyphY
+        guard y >= 0, y < contextSize.height else { continue }
+        if let clipFrame, y < clipFrame.minY || y >= clipFrame.maxY { continue }
 
+        let coverageOffset = glyphY * glyph.width
+        let rowOffset = y * contextSize.width
         for glyphX in 0..<glyph.width {
-          let coverage = pixelValues[index]
-          index += 1
-
+          let coverage = pixelValues[coverageOffset + glyphX]
           guard coverage != 0 else { continue }
 
           let x = pen.x + glyph.left + glyphX
-          if let clipFrame {
-            guard x >= clipFrame.minX,
-              x < clipFrame.maxX,
-              y >= clipFrame.minY,
-              y < clipFrame.maxY
-            else { continue }
-          }
-
-          let alpha = UInt8((UInt32(coverage) * UInt32(color.alpha) + 127) / 255)
-          if alpha == 255 {
-            _ = setPixel(at: PixelPoint(x: x, y: y), to: color)
-          } else if alpha > 0 {
-            _ = blendPixel(at: PixelPoint(x: x, y: y), to: color, withAlpha: alpha)
-          }
+          guard x >= 0, x < contextSize.width else { continue }
+          if let clipFrame, x < clipFrame.minX || x >= clipFrame.maxX { continue }
+          paintCoveragePixel(at: rowOffset + x, to: color, coverage: coverage)
         }
       }
     }

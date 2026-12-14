@@ -15,6 +15,24 @@ private let drawingColour = PixelColor32(
   red: UInt32(0x12), green: UInt32(0x34), blue: UInt32(0x56), alpha: UInt32(0xff))
 private let drawingPixel: UInt32 = 0xff12_3456
 
+func withTestDrawingScratch<Result>(
+  for size: PixelSize, _ body: (UnsafeMutableBufferPointer<UInt8>) throws -> Result
+) rethrows -> Result {
+  var scratch = Array(repeating: UInt8(0), count: DrawingContext.requiredScratchBytes(for: size))
+  return try scratch.withUnsafeMutableBufferPointer { try body($0) }
+}
+
+extension Array where Element == UInt32 {
+  mutating func withTestDrawingBuffers<Result>(
+    for size: PixelSize,
+    _ body: (UnsafeMutableBufferPointer<UInt32>, UnsafeMutableBufferPointer<UInt8>) throws -> Result
+  ) rethrows -> Result {
+    try withTestDrawingScratch(for: size) { scratch in
+      try withUnsafeMutableBufferPointer { try body($0, scratch) }
+    }
+  }
+}
+
 @Test(
   "Drawing pixels use row-major addresses including row edges and the bottom-right corner",
   arguments: [
@@ -25,7 +43,7 @@ private let drawingPixel: UInt32 = 0xff12_3456
   ])
 func drawingPixelAddress(_ point: PixelPoint, _ expectedIndex: Int) {
   let pixels = drawInGuardedBuffer(size: PixelSize(width: 8, height: 6)) { context in
-    #expect(context.setPixel(at: point, to: drawingColour))
+    #expect(context.setPixel(at: point, to: drawingColour) == true)
   }
   for index in pixels.indices {
     #expect(pixels[index] == (index == expectedIndex ? drawingPixel : drawingSentinel))
@@ -44,7 +62,7 @@ func drawingPixelAddress(_ point: PixelPoint, _ expectedIndex: Int) {
   ])
 func drawingPixelClipping(_ point: PixelPoint) {
   let pixels = drawInGuardedBuffer(size: PixelSize(width: 8, height: 6)) { context in
-    #expect(context.setPixel(at: point, to: drawingColour))
+    #expect(context.setPixel(at: point, to: drawingColour) == true)
   }
   #expect(pixels.allSatisfy { $0 == drawingSentinel })
 }
@@ -380,8 +398,8 @@ func drawingPanelLines(_ direction: String) {
   arguments: [PixelSize.zero, PixelSize(width: 0, height: 8), PixelSize(width: 8, height: 0)])
 func drawingEmptyContext(_ size: PixelSize) {
   var storage = Array(repeating: drawingSentinel, count: 8)
-  storage.withUnsafeMutableBufferPointer { buffer in
-    #expect(DrawingContext(framebuffer: buffer, contextSize: size, pixelFormat: .bgrx8888) == nil)
+  storage.withTestDrawingBuffers(for: size) { buffer, scratch in
+    #expect(DrawingContext(framebuffer: buffer, scratch: scratch, contextSize: size, pixelFormat: .bgrx8888) == nil)
   }
   #expect(storage.allSatisfy { $0 == drawingSentinel })
 }
@@ -391,7 +409,7 @@ func drawingEmptyContext(_ size: PixelSize) {
   arguments: [UInt8(0), 1, 127, 128, 254, 255])
 func drawingSetPixelAlpha(_ alpha: UInt8) {
   let pixels = drawInGuardedBuffer(size: PixelSize(width: 3, height: 2)) { context in
-    #expect(context.setPixel(at: PixelPoint(x: 1, y: 1), to: blendFixtureColour(rgb: 0x12a456, alpha: alpha)))
+    #expect(context.setPixel(at: PixelPoint(x: 1, y: 1), to: blendFixtureColour(rgb: 0x12a456, alpha: alpha)) == true)
   }
   #expect(
     pixels == [
@@ -445,7 +463,7 @@ private let drawingBlendFixtures: [(UInt32, UInt32, UInt8, UInt32)] = [
 func drawingBlendColour(_ source: UInt32, _ destination: UInt32, _ alpha: UInt8, _ expected: UInt32) {
   let size = PixelSize(width: 8, height: 6)
   let pixels = drawInGuardedBuffer(size: size, background: destination) { context in
-    #expect(context.blendPixel(at: PixelPoint(x: 4, y: 2), to: blendFixtureColour(rgb: source, alpha: alpha)))
+    #expect(context.blendPixel(at: PixelPoint(x: 4, y: 2), to: blendFixtureColour(rgb: source, alpha: alpha)) == true)
   }
   expectDrawingPixels(pixels, size: size, coordinates: [(4, 2)], pixel: expected, background: destination)
 }
@@ -460,7 +478,7 @@ func drawingBlendExplicit(_ sample: (UInt32, UInt32, UInt8, UInt32), _ tintAlpha
     #expect(
       context.blendPixel(
         at: PixelPoint(x: 4, y: 2),
-        to: blendFixtureColour(rgb: source, alpha: tintAlpha), withAlpha: alpha))
+        to: blendFixtureColour(rgb: source, alpha: tintAlpha), withAlpha: alpha) == true)
   }
   expectDrawingPixels(pixels, size: size, coordinates: [(4, 2)], pixel: expected, background: destination)
 }
@@ -477,9 +495,10 @@ func drawingBlendBoundaries(_ location: (PixelPoint, Int), _ explicit: Bool) {
   for (alpha, expected): (UInt8, UInt32) in [(0, 0xff00_00ff), (128, 0xff80_007f), (255, 0xffff_0000)] {
     let pixels = drawInGuardedBuffer(size: PixelSize(width: 64, height: 64), background: 0xff00_00ff) { context in
       if explicit {
-        #expect(context.blendPixel(at: point, to: blendFixtureColour(rgb: 0xff0000, alpha: 0), withAlpha: alpha))
+        let completed = context.blendPixel(at: point, to: blendFixtureColour(rgb: 0xff0000, alpha: 0), withAlpha: alpha)
+        #expect(completed)
       } else {
-        #expect(context.blendPixel(at: point, to: blendFixtureColour(rgb: 0xff0000, alpha: alpha)))
+        #expect(context.blendPixel(at: point, to: blendFixtureColour(rgb: 0xff0000, alpha: alpha)) == true)
       }
     }
     for index in pixels.indices {
@@ -499,9 +518,9 @@ func drawingBlendClipping(_ point: PixelPoint, _ explicit: Bool) {
   for alpha: UInt8 in [0, 1, 127, 128, 254, 255] {
     let pixels = drawInGuardedBuffer(size: PixelSize(width: 8, height: 6)) { context in
       if explicit {
-        #expect(context.blendPixel(at: point, to: .red, withAlpha: alpha))
+        #expect(context.blendPixel(at: point, to: .red, withAlpha: alpha) == true)
       } else {
-        #expect(context.blendPixel(at: point, to: blendFixtureColour(rgb: 0xff0000, alpha: alpha)))
+        #expect(context.blendPixel(at: point, to: blendFixtureColour(rgb: 0xff0000, alpha: alpha)) == true)
       }
     }
     #expect(pixels.allSatisfy { $0 == drawingSentinel })
@@ -571,9 +590,9 @@ func drawingStrokeAlpha(_ alpha: UInt8, _ expected: UInt32) {
 func drawingSuccessiveBlends() {
   let pixels = drawInGuardedBuffer(size: PixelSize(width: 3, height: 1), background: 0xff00_00ff) { context in
     let point = PixelPoint(x: 1, y: 0)
-    #expect(context.blendPixel(at: point, to: blendFixtureColour(rgb: 0xff0000, alpha: 128)))
+    #expect(context.blendPixel(at: point, to: blendFixtureColour(rgb: 0xff0000, alpha: 128)) == true)
     #expect(context.framebuffer[1] == 0xff80_007f)
-    #expect(context.blendPixel(at: point, to: blendFixtureColour(rgb: 0xff0000, alpha: 0), withAlpha: 128))
+    #expect(context.blendPixel(at: point, to: blendFixtureColour(rgb: 0xff0000, alpha: 0), withAlpha: 128) == true)
   }
   #expect(pixels == [0xff00_00ff, 0xffc0_003f, 0xff00_00ff])
 }
@@ -593,11 +612,11 @@ private func drawInGuardedBuffer(
   let prefix: [UInt32] = [0xdead_beef, 0xcafe_babe, 0x1122_3344, 0x5566_7788]
   let suffix: [UInt32] = [0x99aa_bbcc, 0xddee_ff00, 0xface_feed, 0xbaad_f00d]
   var storage = prefix + Array(repeating: background, count: count) + suffix
-  storage.withUnsafeMutableBufferPointer { buffer in
+  storage.withTestDrawingBuffers(for: size) { buffer, scratch in
     let active = UnsafeMutableBufferPointer(
       start: buffer.baseAddress!.advanced(by: 4), count: count)
     var context = DrawingContext(
-      framebuffer: active, contextSize: size, pixelFormat: .bgrx8888, renderDeadline: renderDeadline)!
+      framebuffer: active, scratch: scratch, contextSize: size, pixelFormat: .bgrx8888, renderDeadline: renderDeadline)!
     draw(&context)
   }
   #expect(Array(storage.prefix(4)) == prefix)
@@ -625,8 +644,8 @@ private func expectDrawingPixels(
   ])
 func drawingInvalidSurface(_ size: PixelSize, _ capacity: Int) {
   var storage = Array(repeating: drawingSentinel, count: capacity)
-  storage.withUnsafeMutableBufferPointer {
-    #expect(DrawingContext(framebuffer: $0, contextSize: size, pixelFormat: .bgrx8888) == nil)
+  storage.withTestDrawingBuffers(for: size) { buffer, scratch in
+    #expect(DrawingContext(framebuffer: buffer, scratch: scratch, contextSize: size, pixelFormat: .bgrx8888) == nil)
   }
   #expect(storage.allSatisfy { $0 == drawingSentinel })
 }
@@ -634,9 +653,10 @@ func drawingInvalidSurface(_ size: PixelSize, _ capacity: Int) {
 @Test("Context rejects unsupported destination formats without writes", arguments: [PixelFormat.a1, .a8, .pbgra8888])
 func drawingUnsupportedPixelFormat(_ format: PixelFormat) {
   var storage = Array(repeating: drawingSentinel, count: 6)
-  storage.withUnsafeMutableBufferPointer { buffer in
+  storage.withTestDrawingBuffers(for: PixelSize(width: 3, height: 2)) { buffer, scratch in
     #expect(
-      DrawingContext(framebuffer: buffer, contextSize: PixelSize(width: 3, height: 2), pixelFormat: format) == nil)
+      DrawingContext(
+        framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 3, height: 2), pixelFormat: format) == nil)
   }
   #expect(storage.allSatisfy { $0 == drawingSentinel })
 }
@@ -644,9 +664,10 @@ func drawingUnsupportedPixelFormat(_ format: PixelFormat) {
 @Test("Context accepts extra capacity but drawing stays within its declared surface")
 func drawingExtraCapacity() throws {
   var storage = Array(repeating: drawingSentinel, count: 10)
-  try storage.withUnsafeMutableBufferPointer { buffer in
+  try storage.withTestDrawingBuffers(for: PixelSize(width: 3, height: 2)) { buffer, scratch in
     var context = try #require(
-      DrawingContext(framebuffer: buffer, contextSize: PixelSize(width: 3, height: 2), pixelFormat: .bgrx8888))
+      DrawingContext(
+        framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 3, height: 2), pixelFormat: .bgrx8888))
     #expect(context.pixelFormat == .bgrx8888)
     #expect(context.status == .active && context.canContinue)
     #expect(context.renderDeadline == nil)
@@ -662,15 +683,68 @@ func drawingExtraCapacity() throws {
   #expect(storage.suffix(4).allSatisfy { $0 == drawingSentinel })
 }
 
+@Test("Contexts require one scratch byte per column", arguments: [7, 64, 97])
+func drawingScratchCapacity(_ width: Int) {
+  let size = PixelSize(width: width, height: 4)
+  let required = DrawingContext.requiredScratchBytes(for: size)
+  #expect(required == width)
+  var pixels = Array(repeating: drawingSentinel, count: width * size.height)
+  var workspace = Array(repeating: UInt8(0xa5), count: width)
+  pixels.withUnsafeMutableBufferPointer { framebuffer in
+    workspace.withUnsafeMutableBufferPointer { scratch in
+      let short = UnsafeMutableBufferPointer(start: scratch.baseAddress, count: required - 1)
+      #expect(
+        DrawingContext(framebuffer: framebuffer, scratch: short, contextSize: size, pixelFormat: .bgrx8888) == nil)
+      #expect(
+        DrawingContext(framebuffer: framebuffer, scratch: scratch, contextSize: size, pixelFormat: .bgrx8888) != nil)
+    }
+  }
+  #expect(pixels.allSatisfy { $0 == drawingSentinel })
+  #expect(workspace.allSatisfy { $0 == 0xa5 })
+}
+
+@Test("Circles and quads reuse one scratch buffer across sequential contexts", arguments: [7, 64, 97])
+func drawingScratchReuse(_ width: Int) throws {
+  let size = PixelSize(width: width, height: 4)
+  var workspace = Array(repeating: UInt8(0xa5), count: DrawingContext.requiredScratchBytes(for: size) + 2)
+  try workspace.withUnsafeMutableBufferPointer { storage in
+    let scratch = UnsafeMutableBufferPointer(start: storage.baseAddress!.advanced(by: 1), count: width)
+    for columns in [width, width - 1] {
+      let surface = PixelSize(width: columns, height: size.height)
+      var pixels = Array(repeating: UInt32(0xff00_0000), count: columns * size.height)
+      try pixels.withUnsafeMutableBufferPointer { framebuffer in
+        var context = try #require(
+          DrawingContext(framebuffer: framebuffer, scratch: scratch, contextSize: surface, pixelFormat: .bgrx8888))
+        let right = Float(columns) - 0.25
+        let quad = DrawingQuad(vertices: [
+          DrawingPoint(x: 0.25, y: 0), DrawingPoint(x: right, y: 0),
+          DrawingPoint(x: right, y: 1), DrawingPoint(x: 0.25, y: 1),
+        ])
+        let quadCompleted = context.fillAntialiasedQuad(quad)
+        #expect(quadCompleted)
+        let circleCompleted = context.fillAntialiasedCircle(
+          centre: DrawingPoint(x: Float(columns) - 0.5, y: 3.5), radius: 0.5)
+        #expect(circleCompleted)
+      }
+      let expectedQuad =
+        [UInt32(0xffbf_bfbf)] + Array(repeating: UInt32(0xffff_ffff), count: columns - 2) + [0xffbf_bfbf]
+      #expect(Array(pixels.prefix(columns)) == expectedQuad)
+      #expect(pixels.dropFirst(columns).dropLast().allSatisfy { $0 == 0xff00_0000 })
+      #expect(pixels.last == 0xffc8_c8c8)
+    }
+  }
+  #expect(workspace.first == 0xa5 && workspace.last == 0xa5)
+}
+
 @Test(
-  "Deadline equality or lateness latches status and rejects all later writes without clock reads",
+  "Deadline equality or lateness latches status and rejects later drawing operations without clock reads",
   arguments: [UInt64(100), 101])
 func drawingDeadlineStatus(_ now: UInt64) throws {
   var storage = Array(repeating: drawingSentinel, count: 8)
-  try storage.withUnsafeMutableBufferPointer { buffer in
+  try storage.withTestDrawingBuffers(for: PixelSize(width: 8, height: 1)) { buffer, scratch in
     var context = try #require(
       DrawingContext(
-        framebuffer: buffer, contextSize: PixelSize(width: 8, height: 1), pixelFormat: .bgrx8888,
+        framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 8, height: 1), pixelFormat: .bgrx8888,
         renderDeadline: RenderDeadline(timeUs: 100)))
     #expect(context.status == .active)
     RenderHostTime.withTimestamps([now]) {
@@ -679,10 +753,11 @@ func drawingDeadlineStatus(_ now: UInt64) throws {
       #expect(context.status == .deadlineExceeded && !context.canContinue)
       let repeatedCheck = context.checkDeadline()
       #expect(!repeatedCheck)
-      #expect(!context.setPixel(at: .zero, to: .white))
-      #expect(!context.blendPixel(at: .zero, to: .white))
-      let laterSpan = context.writeOpaqueSpan(y: 0, from: 0, to: 8, color: .white)
-      #expect(!laterSpan)
+      #expect(context.setPixel(at: .zero, to: .white) == false)
+      #expect(context.blendPixel(at: .zero, to: .white) == false)
+      #expect(context.setPixel(at: PixelPoint(x: 8, y: 0), to: .white) == false)
+      #expect(context.blendPixel(at: .zero, to: .white, withAlpha: 0) == false)
+      #expect(context.fillRect(context.contextFrame) == false)
       let laterStroke = context.strokeLine(from: .zero, to: PixelPoint(x: 7, y: 0))
       #expect(!laterStroke)
       #expect(RenderHostTime.readCount == 1)
@@ -691,20 +766,59 @@ func drawingDeadlineStatus(_ now: UInt64) throws {
   #expect(storage.allSatisfy { $0 == drawingSentinel })
 }
 
-@Test("A span finishes once started; expiry rejects the next span without partial pixel writes")
+@Test(
+  "Each public pixel write samples its own deadline and active no-ops skip sampling",
+  arguments: [UInt8(128), 255], [false, true])
+func drawingPixelDeadline(_ blendAlpha: UInt8, _ explicitAlpha: Bool) {
+  let pixels = drawInGuardedBuffer(
+    size: PixelSize(width: 3, height: 1), background: 0xff00_00ff, renderDeadline: RenderDeadline(timeUs: 100)
+  ) { context in
+    let outside = PixelPoint(x: Int.max, y: 0)
+    RenderHostTime.withTimestamps([98, 99, 100]) {
+      #expect(context.setPixel(at: outside, to: .red) == true)
+      #expect(context.blendPixel(at: outside, to: .red) == true)
+      #expect(context.blendPixel(at: .zero, to: .red, withAlpha: 0) == true)
+      #expect(RenderHostTime.readCount == 0 && context.canContinue)
+
+      #expect(context.setPixel(at: .zero, to: .red) == true)
+      #expect(RenderHostTime.readCount == 1)
+      let middle = PixelPoint(x: 1, y: 0)
+      if explicitAlpha {
+        #expect(context.blendPixel(at: middle, to: .red, withAlpha: blendAlpha) == true)
+      } else {
+        #expect(context.blendPixel(at: middle, to: blendFixtureColour(rgb: 0xff0000, alpha: blendAlpha)) == true)
+      }
+      #expect(RenderHostTime.readCount == 2)
+      let last = PixelPoint(x: 2, y: 0)
+      if explicitAlpha {
+        #expect(context.blendPixel(at: last, to: .red, withAlpha: 128) == false)
+        #expect(context.setPixel(at: last, to: .red) == false)
+      } else {
+        #expect(context.setPixel(at: last, to: .red) == false)
+        #expect(context.blendPixel(at: last, to: .red) == false)
+      }
+      #expect(RenderHostTime.readCount == 3 && context.status == .deadlineExceeded)
+    }
+  }
+  #expect(pixels == [0xffff_0000, blendAlpha == 128 ? 0xff80_007f : 0xffff_0000, 0xff00_00ff])
+}
+
+@Test("An authorised span finishes and the next rejected row is left untouched")
 func drawingSpanDeadlineBoundary() throws {
   var storage = Array(repeating: drawingSentinel, count: 16)
-  try storage.withUnsafeMutableBufferPointer { buffer in
+  try storage.withTestDrawingBuffers(for: PixelSize(width: 8, height: 2)) { buffer, scratch in
     var context = try #require(
       DrawingContext(
-        framebuffer: buffer, contextSize: PixelSize(width: 8, height: 2), pixelFormat: .bgrx8888,
+        framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 8, height: 2), pixelFormat: .bgrx8888,
         renderDeadline: RenderDeadline(timeUs: 100)))
     RenderHostTime.withTimestamps([99, 100]) {
-      let firstSpan = context.writeOpaqueSpan(y: 0, from: 0, to: 8, color: .white)
-      #expect(firstSpan)
+      if context.checkDeadline() {
+        context.writeOpaqueSpan(y: 0, from: 0, to: 8, color: .white)
+      } else {
+        Issue.record("The first row should be authorised")
+      }
       #expect(context.status == .active && RenderHostTime.readCount == 1)
-      let secondSpan = context.writeOpaqueSpan(y: 1, from: 0, to: 8, color: .white)
-      #expect(!secondSpan)
+      #expect(context.checkDeadline() == false)
       #expect(context.status == .deadlineExceeded && RenderHostTime.readCount == 2)
     }
   }
@@ -715,10 +829,10 @@ func drawingSpanDeadlineBoundary() throws {
 @Test("A stroke checks its deadline at the operation boundary, not between pixels")
 func drawingStrokeDeadlineBoundary() throws {
   var storage = Array(repeating: drawingSentinel, count: 8)
-  try storage.withUnsafeMutableBufferPointer { buffer in
+  try storage.withTestDrawingBuffers(for: PixelSize(width: 8, height: 1)) { buffer, scratch in
     var context = try #require(
       DrawingContext(
-        framebuffer: buffer, contextSize: PixelSize(width: 8, height: 1), pixelFormat: .bgrx8888,
+        framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 8, height: 1), pixelFormat: .bgrx8888,
         renderDeadline: RenderDeadline(timeUs: 100)))
     RenderHostTime.withTimestamps([99, 100]) {
       let completedStroke = context.strokeLine(from: .zero, to: PixelPoint(x: 7, y: 0))
@@ -729,18 +843,21 @@ func drawingStrokeDeadlineBoundary() throws {
   #expect(storage == Array(repeating: UInt32(0xff00_0000), count: 8))
 }
 
-@Test("A translucent span checks its deadline before blending, not between pixels")
+@Test("A translucent span finishes without resampling the clock after authorisation")
 func drawingTranslucentSpanDeadlineBoundary() throws {
   var storage = Array(repeating: UInt32(0xff00_00ff), count: 8)
-  try storage.withUnsafeMutableBufferPointer { buffer in
+  try storage.withTestDrawingBuffers(for: PixelSize(width: 8, height: 1)) { buffer, scratch in
     var context = try #require(
       DrawingContext(
-        framebuffer: buffer, contextSize: PixelSize(width: 8, height: 1), pixelFormat: .bgrx8888,
+        framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 8, height: 1), pixelFormat: .bgrx8888,
         renderDeadline: RenderDeadline(timeUs: 100)))
     context.fillColor = PixelColor32(red: UInt32(255), green: UInt32(0), blue: UInt32(0), alpha: UInt32(128))
     RenderHostTime.withTimestamps([99, 100]) {
-      let completedSpan = context.paintSpan(y: 0, from: 0, to: 8)
-      #expect(completedSpan)
+      if context.checkDeadline() {
+        context.paintSpan(y: 0, from: 0, to: 8, coverage: 255, operation: .fill)
+      } else {
+        Issue.record("The translucent row should be authorised")
+      }
       #expect(context.status == .active && RenderHostTime.readCount == 1)
     }
   }
@@ -748,32 +865,56 @@ func drawingTranslucentSpanDeadlineBoundary() throws {
 }
 
 @Test(
-  "Opaque and translucent spans each check once, finish, then reject the next operation at expiry",
+  "Several constant and variable spans finish an accepted row under one checkpoint",
   arguments: [(UInt32(255), UInt32(0xffff_0000)), (128, 0xff80_007f)])
 func drawingPaintSpanDeadlineBoundary(_ alpha: UInt32, _ expectedPixel: UInt32) throws {
   var storage = Array(repeating: UInt32(0xff00_00ff), count: 16)
-  try storage.withUnsafeMutableBufferPointer { buffer in
+  try storage.withTestDrawingBuffers(for: PixelSize(width: 8, height: 2)) { buffer, scratch in
     var context = try #require(
       DrawingContext(
-        framebuffer: buffer, contextSize: PixelSize(width: 8, height: 2), pixelFormat: .bgrx8888,
+        framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 8, height: 2), pixelFormat: .bgrx8888,
         renderDeadline: RenderDeadline(timeUs: 100)))
     context.fillColor = PixelColor32(red: UInt32(255), green: UInt32(0), blue: UInt32(0), alpha: alpha)
     RenderHostTime.withTimestamps([99, 100]) {
-      let completed = context.paintSpan(y: 0, from: 0, to: 8)
-      #expect(completed)
+      if context.checkDeadline() {
+        let boundary: [UInt8] = [255, 255]
+        context.paintSpan(y: 0, from: 0, coverage: boundary.span, operation: .fill)
+        context.paintSpan(y: 0, from: 2, to: 6, coverage: 255, operation: .fill)
+        context.paintSpan(y: 0, from: 6, coverage: boundary.span, operation: .fill)
+      } else {
+        Issue.record("The mixed row should be authorised")
+      }
       #expect(context.canContinue && context.status == .active)
       #expect(RenderHostTime.readCount == 1)
-      let expired = context.paintSpan(y: 1, from: 0, to: 8)
-      #expect(!expired)
+      #expect(context.checkDeadline() == false)
       #expect(!context.canContinue && context.status == .deadlineExceeded)
       #expect(RenderHostTime.readCount == 2)
-      let rejected = context.paintSpan(y: 0, from: 0, to: 8)
-      #expect(!rejected)
+      #expect(context.checkDeadline() == false)
       #expect(context.status == .deadlineExceeded && RenderHostTime.readCount == 2)
     }
   }
   #expect(Array(storage.prefix(8)) == Array(repeating: expectedPixel, count: 8))
   #expect(storage.suffix(8).allSatisfy { $0 == 0xff00_00ff })
+}
+
+@Test("Internal painters leave deadline state and timer reads to the drawing caller")
+func drawingInternalPaintingIgnoresLatchedCancellation() {
+  let pixels = drawInGuardedBuffer(
+    size: PixelSize(width: 4, height: 1), background: 0xff00_00ff, renderDeadline: RenderDeadline(timeUs: 100)
+  ) { context in
+    context.fillColor = .red
+    let coverage: [UInt8] = [255, 128]
+    RenderHostTime.withTimestamps([99, 100]) {
+      #expect(context.checkDeadline() == true)
+      // Latch expiry as a test probe after authorising the row.
+      #expect(context.checkDeadline() == false)
+      context.paintSpan(y: 0, from: 0, to: 1, coverage: 255, operation: .fill)
+      context.paintSpan(y: 0, from: 1, to: 2, coverage: 128, operation: .fill)
+      context.paintSpan(y: 0, from: 2, coverage: coverage.span, operation: .fill)
+      #expect(RenderHostTime.readCount == 2 && context.status == .deadlineExceeded)
+    }
+  }
+  #expect(pixels == [0xffff_0000, 0xff80_007f, 0xffff_0000, 0xff80_007f])
 }
 
 @Test(
@@ -784,10 +925,12 @@ func drawingPaintSpanDeadlineBoundary(_ alpha: UInt32, _ expectedPixel: UInt32) 
   ])
 func drawingSurfaceDimensionOverflow(_ size: PixelSize) {
   var storage = Array(repeating: drawingSentinel, count: 8)
-  storage.withUnsafeMutableBufferPointer { buffer in
+  storage.withTestDrawingBuffers(for: PixelSize(width: 8, height: 1)) { buffer, scratch in
     RenderHostTime.withTimestamps([]) {
       #expect(
-        DrawingContext(framebuffer: buffer, contextSize: size, pixelFormat: .bgrx8888, renderDeadline: .distant) == nil)
+        DrawingContext(
+          framebuffer: buffer, scratch: scratch, contextSize: size, pixelFormat: .bgrx8888, renderDeadline: .distant)
+          == nil)
       #expect(RenderHostTime.readCount == 0)
     }
   }
@@ -947,8 +1090,8 @@ func constantCoverageSpan(_ operation: DrawingOperation, _ coverage: UInt8, _ al
   let pixels = drawInGuardedBuffer(size: PixelSize(width: 4, height: 2), background: coverageBackground) { context in
     context.fillColor = .red
     context.strokeColor = blendFixtureColour(rgb: 0x00ff00, alpha: alpha)
-    let completed = context.paintSpan(y: 1, from: 1, to: 3, coverage: coverage, operation: operation)
-    #expect(completed)
+    #expect(context.checkDeadline() == true)
+    context.paintSpan(y: 1, from: 1, to: 3, coverage: coverage, operation: operation)
   }
   #expect(
     pixels == [
@@ -961,10 +1104,10 @@ func constantCoverageSpan(_ operation: DrawingOperation, _ coverage: UInt8, _ al
 func constantCoverageSpanEdges() {
   let pixels = drawInGuardedBuffer(size: PixelSize(width: 4, height: 2), background: coverageBackground) { context in
     context.fillColor = .red
-    let leftCompleted = context.paintSpan(y: 0, from: 0, to: 2, coverage: 255, operation: .fill)
-    let rightCompleted = context.paintSpan(y: 1, from: 2, to: 4, coverage: 128, operation: .fill)
-    #expect(leftCompleted)
-    #expect(rightCompleted)
+    #expect(context.checkDeadline() == true)
+    context.paintSpan(y: 0, from: 0, to: 2, coverage: 255, operation: .fill)
+    #expect(context.checkDeadline() == true)
+    context.paintSpan(y: 1, from: 2, to: 4, coverage: 128, operation: .fill)
   }
   #expect(
     pixels == [
@@ -979,19 +1122,21 @@ func constantCoverageSpanEdges() {
     (.fill, 0, [0, 64, 128, 255], [0xff00_00ff, 0xff40_00bf, 0xff80_007f, 0xffff_0000]),
     (.stroke, 0, [0, 1, 3, 255], [0xff00_00ff, 0xff00_01fe, 0xff00_02fd, 0xff00_807f]),
     (.stroke, 2, [128, 255], [0xff00_00ff, 0xff00_00ff, 0xff00_40bf, 0xff00_807f]),
-  ] as [(DrawingOperation, Int, [UInt8], [UInt32])])
-func variableCoverageSpan(_ operation: DrawingOperation, _ x: Int, _ coverage: [UInt8], _ expected: [UInt32]) {
-  let pixels = drawInGuardedBuffer(size: PixelSize(width: 4, height: 1), background: coverageBackground) { context in
+  ] as [(DrawingOperation, Int, [UInt8], [UInt32])], [0, 1])
+func variableCoverageSpan(_ sample: (DrawingOperation, Int, [UInt8], [UInt32]), _ y: Int) {
+  let (operation, x, coverage, expected) = sample
+  let blank = Array(repeating: coverageBackground, count: 4)
+  let pixels = drawInGuardedBuffer(size: PixelSize(width: 4, height: 2), background: coverageBackground) { context in
     context.fillColor = .red
     context.strokeColor = blendFixtureColour(rgb: 0x00ff00, alpha: 128)
-    let completed = context.paintSpan(y: 0, from: x, coverage: coverage.span, operation: operation)
-    #expect(completed)
+    #expect(context.checkDeadline() == true)
+    context.paintSpan(y: y, from: x, coverage: coverage.span, operation: operation)
   }
-  #expect(pixels == expected)
+  #expect(pixels == (y == 0 ? expected + blank : blank + expected))
 }
 
 @Test(
-  "Obvious constant coverage no-ops leave the deadline unchecked",
+  "Authorised constant coverage no-ops leave pixels and the clock untouched",
   arguments: [
     ("zero coverage", 0, 2, 0, 255),
     ("transparent source", 0, 2, 255, 0),
@@ -1002,17 +1147,17 @@ func constantCoverageSpanNoWork(_ name: String, _ x: Int, _ endX: Int, _ coverag
     size: PixelSize(width: 4, height: 1), background: coverageBackground, renderDeadline: RenderDeadline(timeUs: 100)
   ) { context in
     context.fillColor = blendFixtureColour(rgb: 0xff0000, alpha: alpha)
-    RenderHostTime.withTimestamps([100]) {
-      let completed = context.paintSpan(y: 0, from: x, to: endX, coverage: coverage, operation: .fill)
-      #expect(completed, "\(name)")
-      #expect(RenderHostTime.readCount == 0 && context.canContinue, "\(name)")
+    RenderHostTime.withTimestamps([99, 100]) {
+      #expect(context.checkDeadline() == true, "\(name)")
+      context.paintSpan(y: 0, from: x, to: endX, coverage: coverage, operation: .fill)
+      #expect(RenderHostTime.readCount == 1 && context.canContinue, "\(name)")
     }
   }
   #expect(pixels == Array(repeating: coverageBackground, count: 4))
 }
 
 @Test(
-  "Obvious variable coverage no-ops leave the deadline unchecked",
+  "Authorised variable coverage no-ops leave pixels and the clock untouched",
   arguments: [
     ("empty at the right edge", 4, [], 255),
     ("transparent source", 0, [255, 128], 0),
@@ -1022,10 +1167,10 @@ func variableCoverageSpanNoWork(_ name: String, _ x: Int, _ coverage: [UInt8], _
     size: PixelSize(width: 4, height: 1), background: coverageBackground, renderDeadline: RenderDeadline(timeUs: 100)
   ) { context in
     context.strokeColor = blendFixtureColour(rgb: 0x00ff00, alpha: alpha)
-    RenderHostTime.withTimestamps([100]) {
-      let completed = context.paintSpan(y: 0, from: x, coverage: coverage.span, operation: .stroke)
-      #expect(completed, "\(name)")
-      #expect(RenderHostTime.readCount == 0 && context.canContinue, "\(name)")
+    RenderHostTime.withTimestamps([99, 100]) {
+      #expect(context.checkDeadline() == true, "\(name)")
+      context.paintSpan(y: 0, from: x, coverage: coverage.span, operation: .stroke)
+      #expect(RenderHostTime.readCount == 1 && context.canContinue, "\(name)")
     }
   }
   #expect(pixels == Array(repeating: coverageBackground, count: 4))
@@ -1039,7 +1184,7 @@ private enum EmptySpanSource: CaseIterable, Sendable {
 }
 
 @Test(
-  "An empty span can reach a deadline checkpoint without writing pixels",
+  "A caller can authorise an empty span without writing pixels",
   arguments: EmptySpanSource.allCases, [UInt64(99), 100])
 private func drawingEmptySpanDeadline(_ source: EmptySpanSource, _ now: UInt64) {
   let pixels = drawInGuardedBuffer(
@@ -1052,10 +1197,12 @@ private func drawingEmptySpanDeadline(_ source: EmptySpanSource, _ now: UInt64) 
     RenderHostTime.withTimestamps([now, 100]) {
       let completed: Bool
       switch source {
-      case .constantCoverage:
-        completed = context.paintSpan(y: 0, from: 4, to: 4, coverage: 255, operation: .fill)
-      case .translucentConstantCoverage:
-        completed = context.paintSpan(y: 0, from: 4, to: 4, coverage: 128, operation: .fill)
+      case .constantCoverage, .translucentConstantCoverage:
+        completed = context.checkDeadline()
+        if completed {
+          let coverage: UInt8 = source == .constantCoverage ? 255 : 128
+          context.paintSpan(y: 0, from: 4, to: 4, coverage: coverage, operation: .fill)
+        }
       case .clippedQuad:
         completed = context.fillQuad(quad)
       case .clippedCircle:
@@ -1066,8 +1213,7 @@ private func drawingEmptySpanDeadline(_ source: EmptySpanSource, _ now: UInt64) 
       #expect(context.status == (expectedCompletion ? .active : .deadlineExceeded))
       #expect(RenderHostTime.readCount == 1)
 
-      let next = context.writeOpaqueSpan(y: 0, from: 0, to: 1, color: .white)
-      #expect(!next)
+      #expect(context.checkDeadline() == false)
       #expect(context.status == .deadlineExceeded)
       #expect(RenderHostTime.readCount == (expectedCompletion ? 2 : 1))
     }
@@ -1081,16 +1227,16 @@ func coverageSpanSinglePixel() {
     context.fillColor = .red
     context.strokeColor = blendFixtureColour(rgb: 0x00ff00, alpha: 128)
     let coverage: [UInt8] = [128]
-    let constant = context.paintSpan(y: 0, from: 1, to: 2, coverage: 128, operation: .stroke)
-    let variable = context.paintSpan(y: 1, from: 1, coverage: coverage.span, operation: .stroke)
-    #expect(constant)
-    #expect(variable)
+    #expect(context.checkDeadline() == true)
+    context.paintSpan(y: 0, from: 1, to: 2, coverage: 128, operation: .stroke)
+    #expect(context.checkDeadline() == true)
+    context.paintSpan(y: 1, from: 1, coverage: coverage.span, operation: .stroke)
   }
   #expect(pixels == [coverageBackground, 0xff00_40bf, coverageBackground, 0xff00_40bf])
 }
 
 @Test(
-  "Variable coverage inspection can meet or miss the deadline without painting",
+  "Caller authorisation can succeed or fail even when every coverage sample would be a no-op",
   arguments: [
     ("zero coverage", [0, 0], 0..<2, 255),
     ("nonzero coverage clipped away", [255, 0], 1..<2, 255),
@@ -1106,9 +1252,10 @@ func variableCoverageSpanInspectionDeadline(_ sample: (String, [UInt8], Range<In
   ) { context in
     context.strokeColor = blendFixtureColour(rgb: 0x00ff00, alpha: alpha)
     RenderHostTime.withTimestamps([now]) {
-      // Only inspecting the visible samples reveals that there is no ink to paint.
-      let completed = context.paintSpan(
-        y: 0, from: 0, coverage: coverage.span.extracting(visibleSamples), operation: .stroke)
+      let completed = context.checkDeadline()
+      if completed {
+        context.paintSpan(y: 0, from: 0, coverage: coverage.span.extracting(visibleSamples), operation: .stroke)
+      }
       #expect(completed == expectedCompletion, "\(name)")
       #expect(RenderHostTime.readCount == 1, "\(name)")
       #expect(context.status == (expectedCompletion ? .active : .deadlineExceeded), "\(name)")
@@ -1124,10 +1271,13 @@ func coverageSpanDeadline(_ variable: Bool, _ sample: (UInt8, UInt32)) {
   let (coverage, expected) = sample
   let coverages = [coverage, coverage, coverage]
   func paintRow(_ y: Int, into context: inout DrawingContext) -> Bool {
+    guard context.checkDeadline() else { return false }
     if variable {
-      return context.paintSpan(y: y, from: 0, coverage: coverages.span, operation: .fill)
+      context.paintSpan(y: y, from: 0, coverage: coverages.span, operation: .fill)
+    } else {
+      context.paintSpan(y: y, from: 0, to: 3, coverage: coverage, operation: .fill)
     }
-    return context.paintSpan(y: y, from: 0, to: 3, coverage: coverage, operation: .fill)
+    return true
   }
 
   let pixels = drawInGuardedBuffer(
@@ -1311,4 +1461,17 @@ func drawingAnalyticalRectangleDeadline(_ rect: DrawingRect, _ completedRows: In
   let rowEnd = completedRows * rectangleFixtureSize.width
   let expected = Array(rendered.prefix(rowEnd)) + rectangleFixtureBackground.dropFirst(rowEnd)
   #expect(pixels == expected)
+}
+
+@Test("A fractional rectangle can hit its row checkpoint even when its effective alpha rounds to zero")
+func drawingAnalyticalRectangleZeroEffectiveAlphaDeadline() {
+  let pixels = drawRectangleFixture(source: 0x01cd_6b29, deadline: RenderDeadline(timeUs: 100)) { context in
+    RenderHostTime.withTimestamps([100]) {
+      // The first scanline has full interior columns but very little vertical coverage.
+      let completed = context.fillRect(DrawingRect(x: 0, y: 0.875, width: 5, height: 0.125))
+      #expect(!completed)
+      #expect(context.status == .deadlineExceeded && RenderHostTime.readCount == 1)
+    }
+  }
+  #expect(pixels == rectangleFixtureBackground)
 }

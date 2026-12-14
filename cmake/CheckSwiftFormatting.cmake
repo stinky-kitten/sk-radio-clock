@@ -7,7 +7,6 @@ endif()
 
 file(GLOB_RECURSE SK_SWIFT_SOURCES LIST_DIRECTORIES false
     "${SK_SOURCE_ROOT}/src/*.swift"
-    "${SK_SOURCE_ROOT}/Experiments/Circles/*.swift"
     "${SK_SOURCE_ROOT}/tools/*.swift"
     "${SK_SOURCE_ROOT}/Tests/RadioClockTests/*.swift"
     "${SK_SOURCE_ROOT}/Tests/MSFTransportTests/*.swift"

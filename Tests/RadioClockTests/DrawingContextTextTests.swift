@@ -383,10 +383,11 @@ private func drawTextFixture(
   let prefix: [UInt32] = [0xdead_beef, 0xcafe_babe, 0x1122_3344, 0x5566_7788]
   let suffix: [UInt32] = [0x99aa_bbcc, 0xddee_ff00, 0xface_feed, 0xbaad_f00d]
   var storage = prefix + Array(repeating: background, count: count) + suffix
-  let pen = storage.withUnsafeMutableBufferPointer { buffer in
+  let pen = storage.withTestDrawingBuffers(for: size) { buffer, scratch in
     var context = DrawingContext(
       framebuffer: UnsafeMutableBufferPointer(
-        start: buffer.baseAddress!.advanced(by: 4), count: count), contextSize: size, pixelFormat: .bgrx8888)!
+        start: buffer.baseAddress!.advanced(by: 4), count: count), scratch: scratch, contextSize: size,
+      pixelFormat: .bgrx8888)!
     return draw(&context)
   }
   #expect(Array(storage.prefix(4)) == prefix && Array(storage.suffix(4)) == suffix)
@@ -414,10 +415,10 @@ func textGlyphDeadlineBoundary() throws {
     context.drawGlyph(glyph, atPen: PixelPoint(x: 2, y: 6), color: .white)
   }
   var pixels = Array(repeating: textSentinel, count: 64)
-  try pixels.withUnsafeMutableBufferPointer { buffer in
+  try pixels.withTestDrawingBuffers(for: PixelSize(width: 8, height: 8)) { buffer, scratch in
     var context = try #require(
       DrawingContext(
-        framebuffer: buffer, contextSize: PixelSize(width: 8, height: 8),
+        framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 8, height: 8),
         pixelFormat: .bgrx8888,
         renderDeadline: RenderDeadline(timeUs: 100)))
     RenderHostTime.withTimestamps([99, 100]) {

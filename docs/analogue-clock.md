@@ -4,11 +4,11 @@ The analogue face works with both time sources. The default Pico 2 W setup uses 
 
 ## Rendering architecture
 
-`ClockFace.render(into:displaySnapshot:)` accepts `inout DrawingContext` and returns a completion Boolean. `Renderer` constructs the context with the borrowed buffer and request deadline. Initialization rejects nonpositive dimensions and insufficient capacity; extra capacity is accepted, but drawing addresses only the declared surface. The context does not allocate or own the framebuffer and must not outlive the driver's borrowing period. Renderer success requires both face completion and an active context status.
+`ClockFace.render(into:displaySnapshot:)` accepts `inout DrawingContext` and returns a completion Boolean. `Renderer` constructs it from the driver’s framebuffer, the request deadline and a separate scratch buffer borrowed from application startup. Construction checks the surface dimensions and both buffer capacities. The context owns neither buffer and must stay within the driver’s framebuffer borrowing period and the scratch owner’s lifetime. Renderer success requires both face completion and an active context status.
 
-`canContinue` reads status without sampling time. `checkDeadline()` samples the optional absolute deadline and latches failure at equality or later; once failed, subsequent checks return false without further clock reads. With no deadline, the context remains active. Spans, strokes and glyphs check before rasterization; their pixel helpers inspect status without sampling time. Composite fills can cancel between row spans, and text can cancel between glyphs. This is cooperative cancellation, not continuous time monitoring or a hard framebuffer-ownership gate.
+`canContinue` reads status without sampling time. `checkDeadline()` samples the optional absolute deadline and latches failure at equality or later. After cancellation, subsequent checks return false without further clock reads. Drawing operations authorise each scanline, stroke or glyph before painting. A rasteriser can calculate coverage before that checkpoint. The span and pixel painters then finish the accepted unit without sampling time or consulting cancellation again. Individual bounds-checked pixel operations authorise their own writes. Cooperative cancellation allows an accepted unit to finish even after the framebuffer deadline.
 
-Both time sources use the same native renderer. The analogue face redraws the 64×64 XRGB8888 image directly into the borrowed buffer. It clears to black, draws the grey bezel and white dial using `fillAntialiasedCircle`, and adds the twelve grey markers using `fillAntialiasedQuad`. It then paints the available hour, minute and seconds hands in that order using radial rectangles. The black centre boss covers the base of the hands whenever at least one hand is present.
+Both time sources use the same native renderer. Each frame clears the borrowed framebuffer to black, draws the grey bezel and white dial with `fillAntialiasedCircle`, and adds the twelve grey markers with `fillAntialiasedQuad`. It then paints the available hour, minute and seconds hands in that order using radial rectangles. The black centre boss covers the base of the hands whenever at least one hand is present.
 
 The dial is drawn even before time is available. In MSF mode, the renderer paints the pixel-aligned signal indicator last, including during acquisition. Bright green for HIGH and dark green for LOW follow the physical receiver input, so the flashing reflects the signal itself. In NTP mode the renderer skips the indicator entirely.
 
@@ -48,17 +48,17 @@ Before acquisition, individual hands can appear or disappear as provisional fiel
 
 ## Framebuffer ownership
 
-The driver owns the framebuffer and can rotate buffers at the absolute request deadline without a completion acknowledgement. The analogue renderer now uses the same cooperative deadline checks as the other faces. A rejected row stops the remaining work, while a row whose check already passed can finish writing after the deadline. Cancellation can leave earlier layers, or only part of the background clear, in the buffer. With the previous private composition and 100 µs guarded row-copy reserve removed, a late row can overlap the driver's ownership transition. A host deadline test verifies cancellation at checkpoints and cannot establish that a firmware row finishes before the hardware deadline.
+The driver owns the framebuffer and can rotate buffers at the absolute request deadline without a completion acknowledgement. The analogue renderer now uses the same cooperative deadline checks as the other faces. A rejected row stops the remaining work, while a row whose check already passed can finish writing after the deadline. Cancellation can leave partial output in the buffer, and an accepted row can overlap the driver's ownership transition. A host deadline test verifies cancellation at checkpoints and cannot establish that a firmware row finishes before the hardware deadline.
 
 ## Memory and verification
 
-The previous renderer allocated a 16 KiB cached dial and a 64 KiB indexed overlay in C BSS. Both allocations are gone, saving 80 KiB of static working storage. Like-for-like Pico 2 and Pico 2 W Release builds with Wi-Fi disabled both show BSS decreasing from 93,120 to 11,200 bytes. The renderer uses one 64-byte coverage row instead of the former 256-byte RGB composition row. These are buffer sizes. The total stack frame also includes the primitive call frames, and the HUB75 driver's buffers are independent of the face.
+Application startup allocates one reusable coverage scratch buffer, sized by `DrawingContext.requiredScratchBytes(for:)` (64 bytes for the 64 × 64 panel). The analogue face draws into the driver’s buffer without a separate bitmap allocation. The Release configuration uses [selective SRAM placement](graphics.md#selective-sram-placement) for the circle kernels.
 
-Host tests cover hand interpolation and availability, marker and boss placement, layer order, indicator behaviour, framebuffer canaries, and deadline cancellation during both the background clear and bezel drawing. Native-resolution render time and deadline slack on a physical panel remain unmeasured.
+Host tests cover hand interpolation and availability, marker and boss placement, layer order, indicator behaviour, framebuffer canaries and cancellation between scanlines.
 
 ## Generate current previews
 
-This host test exports eight 64×64 PNGs using the current production `AnalogueClockFace` with synthetic MSF-configured snapshots. Use a separate output directory to keep the generated files apart from the archived gallery below.
+This host test exports eight 64×64 PNGs using the current production `AnalogueClockFace` with synthetic MSF-configured snapshots. Use a separate output directory to keep the generated files apart from the gallery below.
 
 ```sh
 SK_ANALOGUE_PREVIEW_DIRECTORY=/absolute/output/directory swift test --filter analoguePreviews
@@ -66,7 +66,7 @@ SK_ANALOGUE_PREVIEW_DIRECTORY=/absolute/output/directory swift test --filter ana
 
 ### Archived supersampled previews
 
-These eight 64×64 PNGs document the earlier supersampled renderer and are retained for historical comparison. The first row shows fully available time. The second shows independent MSF acquisition states with a bright raw signal indicator.
+These gallery images are from the original public release and use its supersampled preview renderer. The first row shows fully available time. The second shows independent MSF acquisition states with a bright raw signal indicator. Use the command above to generate previews from the current native renderer.
 
 | 12:00:00 | 03:15:30 | 10:10:08.5 | 11:59:59.5 |
 | --- | --- | --- | --- |

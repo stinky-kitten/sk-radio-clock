@@ -45,9 +45,9 @@ private struct DigitalClockFaceTests {
 
   private func expectTime1742(_ pixels: [UInt32]) throws {
     var reference = Array(repeating: UInt32(0xff00_0000), count: 4096)
-    try reference.withUnsafeMutableBufferPointer { buffer in
+    try reference.withTestDrawingBuffers(for: PixelSize(width: 64, height: 64)) { buffer, scratch in
       var context = DrawingContext(
-        framebuffer: buffer, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
+        framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
       // 17:42 advances 55 pixels. The literal pens use the font's independently
       // tested advances, without calling clock-face formatting or layout code.
       for (code, x) in [(0x31, 4), (0x37, 16), (0xa789, 28), (0x34, 35), (0x32, 47)] {
@@ -211,9 +211,9 @@ private struct DigitalClockFaceTests {
     _ pixels: [UInt32], _ text: StaticString, x: Int, baseline: Int, rows: Range<Int>, color: PixelColor32 = .purple
   ) {
     var reference = Array(repeating: UInt32(0xff00_0000), count: 4096)
-    reference.withUnsafeMutableBufferPointer { buffer in
+    reference.withTestDrawingBuffers(for: PixelSize(width: 64, height: 64)) { buffer, scratch in
       var context = DrawingContext(
-        framebuffer: buffer, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
+        framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888)!
       context.drawString(
         text, font: PixelOperator8Font.self, atPen: PixelPoint(x: x, y: baseline), color: color,
         clippedTo: PixelRect(x: 4, y: rows.lowerBound, width: 56, height: rows.count))
@@ -241,9 +241,9 @@ private struct DigitalClockFaceTests {
     // operation + 5 time glyphs + 6 Monday glyphs + 10 numeric-date glyphs.
     let count = expectedReads - (source == .ntp ? 4 : 0)
     let completed = RenderHostTime.withTimestamps(times ?? Array(repeating: 1, count: count)) {
-      let completed = pixels.withUnsafeMutableBufferPointer {
+      let completed = pixels.withTestDrawingBuffers(for: PixelSize(width: 64, height: 64)) { buffer, scratch in
         var context = DrawingContext(
-          framebuffer: $0, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888,
+          framebuffer: buffer, scratch: scratch, contextSize: PixelSize(width: 64, height: 64), pixelFormat: .bgrx8888,
           renderDeadline: RenderDeadline(timeUs: 100))!
         let completed = face.render(into: &context, displaySnapshot: display)
         status = context.status

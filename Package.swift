@@ -155,24 +155,7 @@ let package = Package(
     .testTarget(
       name: "RadioClockTests",
       dependencies: [.target(name: "RadioClockLogic")] + hub75Targets,
-      // Compile the shared experiment helpers in the test module so they can use @testable imports.
-      path: ".",
-      exclude: [
-        "CMakeLists.txt",
-        "Config",
-        "Dependencies",
-        "Experiments/Circles/CircleRenderExperiment.swift",
-        "HostSupport",
-        "LICENSES",
-        "README.md",
-        "Tests/MSFTransportTests",
-        "cmake",
-        "docs",
-        "pico_sdk_import.cmake",
-        "src",
-        "tools",
-      ] + ["build"].filter { FileManager.default.fileExists(atPath: manifestRoot.appendingPathComponent($0).path) },
-      sources: ["Tests/RadioClockTests", "Experiments/Circles"],
+      path: "Tests/RadioClockTests",
       swiftSettings: hub75Imports
     ),
     .testTarget(

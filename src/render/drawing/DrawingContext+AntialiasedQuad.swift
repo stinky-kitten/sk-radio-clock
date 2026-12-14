@@ -7,9 +7,8 @@ extension DrawingContext {
   /// Fills a convex quadrilateral in unit-cell drawing coordinates.
   /// Accepts a finite, strictly convex perimeter in either winding.
   /// Invalid, degenerate and wholly clipped quads complete without painting.
-  /// The caller supplies reusable scratch with at least `contextSize.width` bytes.
   /// Returns `false` if a row's deadline check fails.
-  mutating func fillAntialiasedQuad(_ quad: DrawingQuad, coverageRow: inout MutableSpan<UInt8>) -> Bool {
+  mutating func fillAntialiasedQuad(_ quad: DrawingQuad) -> Bool {
     let color = fillColor
     guard color.alpha > 0 else { return true }
 
@@ -53,7 +52,7 @@ extension DrawingContext {
     let endRow = clippedPixelBound(maxY.rounded(.up), limit: contextSize.height)
     guard firstRow < endRow, maxX > 0, clippedPixelBound(minX.rounded(.down), limit: width) < width
     else { return true }
-    precondition(coverageRow.count >= width)
+    var coverageRow = MutableSpan(_unsafeElements: coverageScratch)
 
     for y in firstRow..<endRow {
       var outerLeft = minX
@@ -95,17 +94,15 @@ extension DrawingContext {
         }
       }
 
-      // Prepare coverage before the row's only checkpoint. The interior
-      // writer takes that checkpoint when there is a full span.
+      // The same checkpoint authorises the interior and both boundaries.
+      guard checkDeadline() else { return false }
       if fullStart < fullEnd {
-        guard paintSpan(y: y, from: fullStart, to: fullEnd) else { return false }
-      } else {
-        guard checkDeadline() else { return false }
+        paintSpan(y: y, from: fullStart, to: fullEnd, coverage: 255, operation: .fill)
       }
+      let rowOffset = y * width
       for columns in boundary {
         for x in columns {
-          guard paintCoveragePixel(at: PixelPoint(x: x, y: y), to: color, coverage: coverageRow[x])
-          else { return false }
+          paintCoveragePixel(at: rowOffset + x, to: color, coverage: coverageRow[x])
         }
       }
     }

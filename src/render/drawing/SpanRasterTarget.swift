@@ -11,42 +11,40 @@ enum DrawingOperation: Sendable {
   case stroke
 }
 
-/// Paints spans preclipped by the caller. The RGB context honours its drawing deadline.
+/// Applies the selected colour and coverage to spans preclipped by the caller.
+/// Callers must succeed at `checkDeadline()` before painting a drawing unit.
+/// All spans of an accepted unit may be painted without further authorisation.
+/// Painters do not sample the deadline or inspect cancellation.
 protocol SpanRasterTarget {
   var contextSize: PixelSize { get }
 
-  /// Paints a half-open span with the current paint. Requires
-  /// `0 <= y < contextSize.height` and `0 <= from <= to <= contextSize.width`.
-  /// An empty span may still check the deadline and return `false` on expiry.
-  mutating func paintSpan(y: Int, from left: Int, to right: Int) -> Bool
-}
+  /// Borrows initialised bytes for a coverage row of at least `contextSize.width`.
+  /// Storage is separate from the destination and exclusive to the active
+  /// rasteriser. Use the view only within the current drawing operation.
+  var coverageScratch: UnsafeMutableBufferPointer<UInt8> { get }
 
-/// Applies the selected colour and coverage to spans preclipped by the caller.
-/// Painters check the drawing deadline before significant work.
-protocol CoverageSpanRasterTarget {
-  var contextSize: PixelSize { get }
+  /// Returns whether the next drawing unit is authorised to paint.
+  mutating func checkDeadline() -> Bool
 
   /// Paints consecutive pixels using one borrowed coverage value per pixel.
   /// Requires `0 <= y < contextSize.height`,
   /// `0 <= from <= contextSize.width` and `coverage.count <= contextSize.width - from`.
-  /// Returns `false` if the deadline check fails.
   mutating func paintSpan(
     y: Int,
     from x: Int,
     coverage: Span<UInt8>,
     operation: DrawingOperation
-  ) -> Bool
+  )
 
   /// Paints a half-open span with constant coverage. Requires
   /// `0 <= y < contextSize.height` and `0 <= from <= to <= contextSize.width`.
-  /// An empty span may still check the deadline and return `false` on expiry.
   mutating func paintSpan(
     y: Int,
     from x: Int,
     to endX: Int,
     coverage: UInt8,
     operation: DrawingOperation
-  ) -> Bool
+  )
 }
 
 extension SpanRasterTarget {
@@ -84,7 +82,8 @@ extension SpanRasterTarget {
       let firstColumn = clippedPixelBound(minX.rounded(.up), limit: contextSize.width)
       let endColumn = clippedPixelBound(maxX.rounded(.up), limit: contextSize.width)
 
-      guard paintSpan(y: y, from: firstColumn, to: endColumn) else { return false }
+      guard checkDeadline() else { return false }
+      paintSpan(y: y, from: firstColumn, to: endColumn, coverage: 255, operation: .fill)
     }
     return true
   }
@@ -107,7 +106,8 @@ extension SpanRasterTarget {
 
       let firstColumn = clippedPixelBound(minX.rounded(.up), limit: contextSize.width)
       let endColumn = clippedEnd(after: maxX, limit: contextSize.width)
-      guard paintSpan(y: y, from: firstColumn, to: endColumn) else { return false }
+      guard checkDeadline() else { return false }
+      paintSpan(y: y, from: firstColumn, to: endColumn, coverage: 255, operation: .fill)
     }
     return true
   }
@@ -115,16 +115,17 @@ extension SpanRasterTarget {
 
 private let minimumTangentCircleRadius: Float = 24
 
-extension CoverageSpanRasterTarget {
+extension SpanRasterTarget {
   /// Fills a disk in destination drawing coordinates. Pixel `(x, y)` occupies
   /// `[x, x + 1) × [y, y + 1)`. Convert a pixel address with `drawingCentre`
   /// when centring the disk on that pixel.
   /// Uses a tangent for boundary cells at radii of 24 pixels or greater,
   /// with refined-chord coverage for smaller disks and ambiguous arcs.
-  /// The caller supplies reusable scratch with at least `contextSize.width` bytes.
-  mutating func fillAntialiasedCircle(
-    centre: DrawingPoint, radius: Float, coverageRow: inout MutableSpan<UInt8>
-  ) -> Bool {
+  #if SK_RADIO_CLOCK_CIRCLE_IN_SRAM
+    // The Pico SDK copies .time_critical into SRAM at startup.
+    @section(".time_critical.drawing.circle")
+  #endif
+  mutating func fillAntialiasedCircle(centre: DrawingPoint, radius: Float) -> Bool {
     guard centre.x.isFinite, centre.y.isFinite, radius.isFinite, radius > 0 else { return true }
     let x = centre.x
     let y = centre.y
@@ -141,7 +142,7 @@ extension CoverageSpanRasterTarget {
     guard firstRow < endRow, x + r > 0, clippedPixelBound((x - r).rounded(.down), limit: width) < width else {
       return true
     }
-    precondition(coverageRow.count >= width)
+    var coverageRow = MutableSpan(_unsafeElements: coverageScratch)
 
     let useTangent = radius >= minimumTangentCircleRadius
     for row in firstRow..<endRow {
@@ -159,14 +160,20 @@ extension CoverageSpanRasterTarget {
       let fullStart = clippedPixelBound((x - innerHalfChord).rounded(.up), limit: width)
       let fullEnd = clippedPixelBound((x + innerHalfChord).rounded(.down), limit: width)
       if start >= fullStart, end <= fullEnd {
-        guard paintSpan(y: row, from: start, to: end, coverage: 255, operation: .fill) else { return false }
+        guard checkDeadline() else { return false }
+        paintSpan(y: row, from: start, to: end, coverage: 255, operation: .fill)
         continue
       }
 
-      for column in start..<end {
-        if column >= fullStart, column < fullEnd {
-          coverageRow[column - start] = 255
-        } else {
+      let interiorStart = max(start, fullStart)
+      let interiorEnd = min(end, fullEnd)
+      let hasInterior = interiorStart < interiorEnd
+      // Without an interior, the first range covers the entire candidate row.
+      let leftEnd = hasInterior ? interiorStart : end
+      let rightStart = hasInterior ? interiorEnd : end
+      let boundaries: InlineArray<2, Range<Int>> = [start..<leftEnd, rightStart..<end]
+      for columns in boundaries {
+        for column in columns {
           let pixel = PixelPoint(x: column, y: row)
           let tangent = useTangent ? tangentCircleCoverage(at: pixel, centre: centre, radius: radius) : nil
           coverageRow[column - start] =
@@ -175,9 +182,17 @@ extension CoverageSpanRasterTarget {
         }
       }
 
-      // One paint call means expiry cannot split the interior and edges of a row.
-      guard paintSpan(y: row, from: start, coverage: coverageRow.span.extracting(first: end - start), operation: .fill)
-      else { return false }
+      guard checkDeadline() else { return false }
+      if start < leftEnd {
+        paintSpan(y: row, from: start, coverage: coverageRow.span.extracting(first: leftEnd - start), operation: .fill)
+      }
+      if hasInterior {
+        paintSpan(y: row, from: interiorStart, to: interiorEnd, coverage: 255, operation: .fill)
+      }
+      if rightStart < end {
+        let rightCoverage = coverageRow.span.extracting((rightStart - start)..<(end - start))
+        paintSpan(y: row, from: rightStart, coverage: rightCoverage, operation: .fill)
+      }
     }
     return true
   }

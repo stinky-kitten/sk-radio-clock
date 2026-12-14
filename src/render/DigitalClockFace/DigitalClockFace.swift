@@ -130,11 +130,18 @@ extension DigitalClockFace {
       )
     }
 
-    // The deadline was checked above. Pixel writes do not check it again.
+    // The perimeter is one drawing unit, clipped to the destination.
+    func paintPerimeterPixel(_ index: Int, color: PixelColor32) {
+      let point = perimeterPoint(index)
+      if context.containsPixel(point) {
+        context.framebuffer[point.y * context.contextSize.width + point.x] = color.xrgb8888
+      }
+    }
+
     // Permanent dim outline.
     let dimColor = scaledColor(dimBrightness)
     for index in 0..<perimeter {
-      _ = context.setPixel(at: perimeterPoint(index), to: dimColor)
+      paintPerimeterPixel(index, color: dimColor)
     }
 
     // Only illuminate progress when second timing is available.
@@ -149,7 +156,7 @@ extension DigitalClockFace {
 
       // Completed pixels at full brightness.
       for index in 0..<fullPixels {
-        _ = context.setPixel(at: perimeterPoint(index), to: color)
+        paintPerimeterPixel(index, color: color)
       }
 
       // Fade the leading pixel from dim to full brightness.
@@ -160,10 +167,7 @@ extension DigitalClockFace {
             fraction * UInt64(255 - dimBrightness) / 60_000_000
           )
 
-        _ = context.setPixel(
-          at: perimeterPoint(fullPixels),
-          to: scaledColor(brightness)
-        )
+        paintPerimeterPixel(fullPixels, color: scaledColor(brightness))
       }
     }
     return true

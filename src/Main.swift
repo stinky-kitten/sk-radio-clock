@@ -47,6 +47,14 @@ struct Main {
       return
     }
 
+    let drawingScratch = UnsafeMutableBufferPointer<UInt8>.allocate(
+      capacity: DrawingContext.requiredScratchBytes(for: panelSize))
+    drawingScratch.initialize(repeating: 0)
+    defer {
+      drawingScratch.deinitialize()
+      drawingScratch.deallocate()
+    }
+
     if !hub75.start() {
       //SKLS_LOG_ERROR("Core 1 or HUB75 did not become ready\n");
       haltForever()
@@ -61,7 +69,9 @@ struct Main {
 
     var selectedFace = ClockFaceKind.initial(for: configuration.timeSource)
     var renderer = Renderer(
-      clockFace: ClockFaceInstance(kind: selectedFace, size: panelSize, configuration: configuration))
+      clockFace: ClockFaceInstance(
+        kind: selectedFace, size: panelSize, configuration: configuration),
+      scratch: drawingScratch)
 
     #if SK_RADIO_CLOCK_RENDER_PROFILE
       var renderProfile = RenderProfile()
@@ -238,6 +248,8 @@ struct Main {
 
         #if SK_RADIO_CLOCK_RENDER_PROFILE
           let finishedAt = time_us_64()
+        #endif
+        #if SK_RADIO_CLOCK_RENDER_PROFILE
           renderProfile.recordRender(
             startedAt: startedAt, finishedAt: finishedAt,
             deadline: renderRequest.deadline_us, completed: completed)

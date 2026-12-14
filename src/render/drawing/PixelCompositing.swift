@@ -8,31 +8,26 @@
 
 extension DrawingContext {
   /// Writes a preclipped horizontal span of opaque pixels.
-  /// The caller guarantees valid framebuffer coordinates.
+  /// The caller guarantees valid coordinates and authorises the drawing unit.
   /// Source alpha is ignored.
-  @discardableResult
-  mutating func writeOpaqueSpan(y: Int, from left: Int, to right: Int, color: PixelColor32) -> Bool {
-    guard checkDeadline() else { return false }
-
+  func writeOpaqueSpan(y: Int, from left: Int, to right: Int, color: PixelColor32) {
     let offset = y * contextSize.width
     let pixel = color.xrgb8888
 
     for x in left..<right {
       framebuffer[offset + x] = pixel
     }
-    return true
   }
 
-  @discardableResult
-  mutating func writeBlendedSpan(
+  /// Composites a preclipped span after the caller authorises the drawing unit.
+  /// Requires an effective alpha in `1...254`.
+  func writeBlendedSpan(
     y: Int,
     from left: Int,
     to right: Int,
     color: PixelColor32,
     effectiveAlpha: UInt8
-  ) -> Bool {
-    guard checkDeadline() else { return false }
-
+  ) {
     let blend = PreparedBlend(color: color, alpha: effectiveAlpha)
     let offset = y * contextSize.width
 
@@ -40,18 +35,20 @@ extension DrawingContext {
       let index = offset + x
       framebuffer[index] = blend.blend(over: framebuffer[index])
     }
-
-    return true
   }
 }
 
+/// Prepares rounded source-over compositing into opaque XRGB8888 pixels.
 struct PreparedBlend {
   let red: UInt32
   let green: UInt32
   let blue: UInt32
   let inverseAlpha: UInt32
 
+  /// Requires intermediate effective alpha in `1...254`. The supplied alpha
+  /// is already combined with any geometric coverage.
   init(color: PixelColor32, alpha: UInt8) {
+    assert(alpha > 0 && alpha < 255)
     let sourceAlpha = UInt32(alpha)
 
     red = color.red * sourceAlpha
@@ -63,8 +60,6 @@ struct PreparedBlend {
 
   @inline(__always)
   func blend(over destination: UInt32) -> UInt32 {
-    guard inverseAlpha != 255 else { return destination }
-
     let dstColor = PixelColor32(rawValue: destination)
     let outRed = (red + dstColor.red * inverseAlpha + 127) / 255
     let outGreen = (green + dstColor.green * inverseAlpha + 127) / 255

@@ -7,6 +7,9 @@
 
 /// Approximates disk area inside the unit cell with `pixel` as its minimum corner.
 /// The centre is in destination drawing coordinates. Invalid disks have zero coverage.
+#if SK_RADIO_CLOCK_CIRCLE_IN_SRAM
+  @section(".time_critical.drawing.disk_coverage")
+#endif
 func diskCoverage(at pixel: PixelPoint, centre: DrawingPoint, radius: Float) -> Float {
   guard centre.x.isFinite, centre.y.isFinite, radius.isFinite, radius > 0 else { return 0 }
 
@@ -36,6 +39,9 @@ func diskCoverage(at pixel: PixelPoint, centre: DrawingPoint, radius: Float) -> 
 
   // Reflect the pieces of the cell into the positive quadrant, where the
   // right edge of the disk decreases monotonically with increasing y.
+  #if SK_RADIO_CLOCK_CIRCLE_IN_SRAM
+    @section(".time_critical.drawing.disk_quadrant")
+  #endif
   func quadrantArea(left: Float, right: Float, top: Float, bottom: Float) -> Float {
     let left = max(0, left)
     let top = max(0, top)

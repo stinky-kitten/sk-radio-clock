@@ -155,6 +155,12 @@ The CMake script runs strict formatting lint without writing source files. If ne
 
 The [SwiftPM manifest](Package.swift) includes [application and rendering tests](Tests/RadioClockTests/) and [C transport tests](Tests/MSFTransportTests/). These run on macOS without a Pico SDK or panel, using a declaration-only HUB75 interface. Initial resolution uses the public package. Set the `SKLSHUB75_ROOT` environment variable to an unpacked package for offline testing. Host tests cover logic and rendering output. Timing, interrupt behaviour and electrical operation require hardware verification. See [host support](HostSupport/README.md) for the test boundaries.
 
+### Drawing code in SRAM
+
+By default, the firmware places selected circle drawing functions in SRAM. Use
+`-DSK_RADIO_CLOCK_CIRCLE_IN_SRAM=OFF` to build the XIP variant. See the
+[drawing placement guide](docs/graphics.md#selective-sram-placement).
+
 ### Optional rendering profiling
 
 `SK_RADIO_CLOCK_RENDER_PROFILE` defaults to **OFF**, independently of build type. To enable it in Release:
@@ -175,6 +181,7 @@ RENDER req=... done=... reject=... dur_us=latest/min/max/average slack_us=latest
 ```
 
 The counters are cumulative. `req`, `done` and `reject` count consumed requests, successful renders and unsuccessful renders respectively. Duration measures the renderer call, after snapshot preparation. Start slack is the deadline minus render start. `late_start` counts starts at or after the deadline, and `late_done` counts only successful renders that finish at or after it. Profiling adds timing, accounting and USB output overhead.
+
 
 ## Technical documentation
 

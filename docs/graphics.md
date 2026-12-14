@@ -135,15 +135,17 @@ Production filled circles use Float refined-chord coverage below a radius of 24 
 
 ### Clipping, span painting and framebuffer writes
 
+`DrawingContext` borrows an externally owned framebuffer and initialised scratch storage. Query `DrawingContext.requiredScratchBytes(for:)` at resource setup and supply that many bytes or more when constructing the context. Construction rejects insufficient capacity. The buffers must stay valid and disjoint, with exclusive access for each active drawing session. The owner can reuse scratch across sequential contexts. Consumers call antialiased circle and quad operations with geometry alone. The raster target lends scratch internally for each operation.
+
 1. **Geometric drawing and rasterisation** accept coordinates that may extend outside the destination. They clip against destination bounds and calculate coverage as required. They pass only valid, preclipped spans to the painter. When clipping a variable-coverage span, the caller must keep the borrowed coverage values aligned with their destination columns.
-2. **Span painting** applies the selected drawing colour and any supplied coverage. The legacy `SpanRasterTarget.paintSpan` and both `CoverageSpanRasterTarget.paintSpan` overloads receive preclipped spans and perform no geometric or framebuffer clipping. Out-of-bounds span coordinates violate the caller contract.
-3. **Framebuffer writes** include `writeOpaqueSpan`, which overwrites a span with opaque pixels and ignores source alpha, and `writeBlendedSpan`, which composites a span using a constant effective alpha. Both require preclipped bounds and check the deadline once before writing. `setPixel` and `blendPixel` remain checked pixel-addressing operations.
+2. **Span painting** applies constant or per-pixel geometric coverage to the colour selected by the explicit `.fill` or `.stroke` operation. Both `SpanRasterTarget.paintSpan` overloads receive preclipped spans. Out-of-bounds span coordinates violate the caller contract.
+3. **Framebuffer writes** include `writeOpaqueSpan`, which overwrites a span with opaque pixels and ignores source alpha, and `writeBlendedSpan`, which composites a span using a constant intermediate effective alpha. Both require preclipped bounds and prior authorisation. Internal pixel painting takes a valid linear pixel offset. The bounds-checked `setPixel` and `blendPixel` operations authorise their own writes.
 
 For every span, callers must satisfy `0 <= y < contextSize.height` and the applicable column bounds.
 
 | Operation | Column bounds |
 | --- | --- |
-| Legacy `paintSpan`, constant-coverage `paintSpan`, `writeOpaqueSpan`, and `writeBlendedSpan` | `0 <= from <= to <= contextSize.width` |
+| Constant-coverage `paintSpan`, `writeOpaqueSpan`, and `writeBlendedSpan` | `0 <= from <= to <= contextSize.width` |
 | Variable-coverage `paintSpan` | `from >= 0`, `from <= contextSize.width`, and `coverage.count <= contextSize.width - from` |
 
 An explicit end column is exclusive. Equal start and end columns form a valid empty span. A borrowed coverage array supplies one coverage value per consecutive destination pixel, starting at `from`, and may be empty.
@@ -152,43 +154,31 @@ Quad and circle rasterisation clamp rounded coordinates to the actual integer fr
 
 ### Drawing completion and deadlines
 
-The fill and span operations described here return `true` when they complete without a deadline failure. An operation may do computational work and leave the framebuffer untouched. A successful result gives no assurance that time remains for the next operation. A return value of `false` means a deadline check failed and the operation could not continue.
+Drawing operations that return `Bool` report `false` when a deadline checkpoint rejects work. Callers of `SpanRasterTarget` use `checkDeadline()` to authorise a drawing unit before calling either `paintSpan` overload. Both painters return `Void` and leave the timer and cancellation state to the caller.
 
-Clipping and deadline checking are separate responsibilities. Obvious no-ops can return before reaching a deadline checkpoint. A valid empty span that reaches an RGB painter or a span writer may still check the deadline and return `false` on expiry without modifying the framebuffer. The variable-coverage painter checks the deadline before processing a nonempty coverage array with nonzero source alpha, even if every sample later yields zero effective alpha.
+Scanline rasterisers authorise each candidate row once before painting its interior or boundary. A checkpoint may reject an empty span or a row with zero effective alpha. Active out-of-bounds pixel operations and transparent blends succeed without sampling time. A previously cancelled context rejects either pixel operation without another timer read.
 
 Deadline failure remains sticky. `AnalogueClockFace` draws directly into the borrowed framebuffer through `DrawingContext`, using native antialiased circles and quadrilaterals. Its deadline checks are cooperative. A row whose check has passed can finish writing after the driver changes framebuffer ownership. See [analogue framebuffer ownership](analogue-clock.md#framebuffer-ownership).
 
-### Current span integration
+### Constant-span painting
 
-Translucent `PixelRect` fills use `writeBlendedSpan` for each preclipped row, including short runs. The legacy RGB and constant-coverage `paintSpan` overloads also use it for partial effective alpha. These paths return early at zero alpha and use `writeOpaqueSpan` at full opacity. The writer checks the deadline once before writing and then completes the span. The measured 23.1% and 30.1% reductions apply only to the historical translucent `PixelRect` workloads below.
+Translucent `PixelRect` fills use `writeBlendedSpan` for each preclipped row, including short runs. The constant-coverage `paintSpan` overload uses it for partial effective alpha. Both paths return early at zero alpha and use `writeOpaqueSpan` at full opacity.
 
-The temporary A/B settings, workloads and renderer dispatch have been removed. The normal render profiler and the compositing, clipping and deadline regression tests remain available.
+### Selective SRAM placement
 
-### Historical constant-opacity span performance
+`SK_RADIO_CLOCK_CIRCLE_IN_SRAM` defaults to ON. With this setting, CMake
+enables Swift’s experimental `SymbolLinkageMarkers` feature. The pinned
+compiler requires it to accept the `@section` attribute on native Swift
+functions. The attribute puts selected circle, coverage and variable-span
+functions into the Pico SDK’s `.time_critical` sections. The firmware still
+boots from flash, and the SDK copies those sections into SRAM during startup.
+Set the option to OFF to compile the drawing code for XIP without the
+section annotations or the experimental feature flag.
 
-#### RP2350 hardware results
-
-The Pico 2 W ran Release firmware with normal HUB75 refresh. Each workload used an A/B/A sequence. A used the existing per-pixel loop for translucent `PixelRect` rows. B used `writeBlendedSpan`. Both used the same clipping, source alpha, and one deadline check per row before writing. The fixed workload replaced the clock face, cleared the same opaque background, and rendered through the normal HUB75 requests. The existing render profiler timed the whole `Renderer.render` call, including the clear and drawing overhead.
-
-| Workload | A1 mean | B mean | A2 mean | Reduction in mean time |
-| --- | ---: | ---: | ---: | ---: |
-| Long runs (48 rows × 56 pixels) | 723 µs | 556 µs | 723 µs | 23.1% |
-| Sparse runs (up to six pixels) | 389 µs | 272 µs | 389 µs | 30.1% |
-
-All six runs completed with zero rejected renders, late starts or late completions. The experiment recorded 577 passing host tests, including checks for framebuffer equivalence and deadline behaviour. The table gives whole-render averages. Per-run maxima and request counts were not supplied for this record. Earlier isolated macOS measurements showed about 8% lower time for 64-pixel blends and no material change for the synthetic short-run mix. The Pico 2 W results apply to the firmware workloads above.
-
-#### ARM Release code generation
-
-The following counts come from disassembling the four saved Pico 2 W UF2 flash payloads as Thumb code. The retained SPARSE-B ELF matches its UF2 and identifies the renderer entry at `0x10005b78`. The other images were compared at the corresponding entry, cross-checked against the call sites and the adjacent main-function entry. Instruction counts cover the steady-state loop bodies, excluding tails, setup and deadline checks. They count decoded instructions rather than cycles.
-
-| Workload | A loop | B loop | Linked renderer region, A → B |
-| --- | --- | --- | --- |
-| Long | 117 instructions in 392 bytes for four pixels, including six branches | 79 instructions in 266 bytes for four pixels, including one branch | 1,172 → 1,000 bytes |
-| Sparse | 36 instructions in 108 bytes per pixel in the called rectangle helper, including eight branches | 87 instructions in 284 bytes for four pixels in the inlined renderer, including five branches, with separate short-run tails | 568 → 1,168 bytes |
-
-- **Long runs.** Both variants inline compositing and unroll four pixels. The compiler folds source-alpha products and uses multiply/shift sequences for the constant divisor. A hoists the row base but still compares the column against the framebuffer width for each pixel and repeatedly reloads some constants via immediate instructions. B walks the destination with a pointer, groups three reads in an `ldmia`, and keeps more channel constants live across pixels. The hot loop has one stack reload in B and none in A. B's renderer reserves 44 local stack bytes versus A's 28, so the instruction savings do not imply less stack use overall.
-- **Sparse runs.** A calls an out-of-line rectangle helper for each run. That helper calls the intersection routine, performs row and pixel checks, and has five stack-relative accesses in its per-pixel loop. B inlines clipping and painting in the renderer, eliminating those calls while retaining the timer call at the row checkpoint. Its loop keeps the blend constants mostly in registers and retains checked index addition. The larger B renderer body should be read alongside A's separate rectangle helper, which occupies about 700 bytes before counting the intersection routine. The four-pixel body alone does not describe the work performed by one- to three-pixel runs.
-- **Likely contributors.** Fewer inner-loop instructions and branches explain the direction of the long-run result. Inlining, fewer coordinate checks and fewer hot-loop stack accesses are plausible contributors for the sparse workload. Both paths still read and write one framebuffer word per blended pixel. The linked code regions reside in the flash address range, and the changed size and placement can affect instruction fetch. The experiment did not measure XIP traffic or instruction-cache behavior, so it cannot assign any part of the speedup to those effects.
+Check the linked ELF and map after compiler or SDK changes. Generic
+specialisations and outlined helpers can have their own symbols. Inlined
+code executes in its caller’s section. Timer and rounding library helpers
+continue to use flash; the HUB75 library manages its own SRAM placement.
 
 ## 6. Line semantics
 
@@ -214,7 +204,7 @@ Clipping and surface boundaries must be defined against the destination's actual
 
 ## 8. Colour, alpha and physical brightness
 
-The renderer composites the stored 8-bit RGB channel values directly into an opaque framebuffer. It applies rounded source-over arithmetic using effective alpha from source opacity and coverage. This arithmetic treats channel values as linear quantities. The compositor does not decode a transfer function or establish calibrated linear-light colour. A linear-light interpretation depends on how the supplied channel values were encoded.
+The renderer composites the stored 8-bit RGB channel values directly into an opaque framebuffer. Painting calculates effective alpha as `(coverage × paint alpha + 127) / 255` with integer division. Alpha zero leaves the framebuffer untouched, and alpha 255 writes the opaque source without reading the destination. `PreparedBlend` applies the shared rounded source-over arithmetic for intermediate effective alpha `1...254`. Constant spans prepare the opaque word or the blend once. A variable span computes its starting framebuffer offset once, then advances through consecutive pixels. The arithmetic treats stored channel values as linear quantities. A linear-light interpretation depends on how the supplied channel values were encoded.
 
 The pinned HUB75 driver processes the framebuffer separately. The clock requests a 240 Hz refresh target through a preset with gamma transfer (gamma 2.2), six displayed PWM bitplanes and four-phase temporal dithering. The driver distributes the low bits across four physical refreshes. These output settings do not establish measured physical light output at fractional coverage.
 

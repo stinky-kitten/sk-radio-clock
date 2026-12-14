@@ -11,9 +11,13 @@ import SKLSHUB75
 struct Renderer<Face: ClockFace> {
 
   private var clockFace: Face
+  private let scratch: UnsafeMutableBufferPointer<UInt8>
 
-  init(clockFace: Face) {
+  /// Borrows scratch for the renderer's lifetime. Each render requires exclusive
+  /// access to it, including when a copy of the renderer uses the same storage.
+  init(clockFace: Face, scratch: UnsafeMutableBufferPointer<UInt8>) {
     self.clockFace = clockFace
+    self.scratch = scratch
   }
 
   mutating func setClockFace(_ face: Face) {
@@ -32,6 +36,7 @@ struct Renderer<Face: ClockFace> {
     guard
       var drawingContext = DrawingContext(
         framebuffer: buffer,
+        scratch: scratch,
         contextSize: size,
         pixelFormat: .bgrx8888,
         renderDeadline: RenderDeadline(timeUs: request.deadline_us))

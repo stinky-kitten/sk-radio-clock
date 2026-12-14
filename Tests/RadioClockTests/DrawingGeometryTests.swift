@@ -11,11 +11,23 @@ import Testing
 
 private struct RecordingSpanTarget: SpanRasterTarget {
   let contextSize: PixelSize
+  var coverageScratch: UnsafeMutableBufferPointer<UInt8> {
+    preconditionFailure("Binary rasterisation does not need coverage scratch")
+  }
   var spans: [PixelRect] = []
 
-  mutating func paintSpan(y: Int, from left: Int, to right: Int) -> Bool {
+  func checkDeadline() -> Bool { true }
+
+  mutating func paintSpan(
+    y: Int, from left: Int, to right: Int, coverage: UInt8, operation: DrawingOperation
+  ) {
+    #expect(coverage == 255)
+    #expect(operation == .fill)
     spans.append(PixelRect(x: left, y: y, width: right - left, height: 1))
-    return true
+  }
+
+  mutating func paintSpan(y: Int, from x: Int, coverage: Span<UInt8>, operation: DrawingOperation) {
+    Issue.record("Binary rasterisation emitted a variable-coverage span")
   }
 }
 

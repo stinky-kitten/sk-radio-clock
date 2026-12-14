@@ -13,31 +13,35 @@ import Testing
 
 @Test("Renderer skips a nil framebuffer without reading time or invoking the actual face")
 func rendererNilFramebuffer() {
-  var request = wrapperRequest(framebuffer: nil, deadline: 10_100_000)
-  let renderer = Renderer(
-    clockFace: AnalyticalClockFace(
-      layoutMetrics: .init(size: PixelSize(width: 64, height: 64)),
-      configuration: .init(timeSource: .msf, theme: .standard, timeZone: .uk), theme: wrapperTheme))
-  // Any attempted face checkpoint exhausts this empty script immediately.
-  // A nil request with otherwise valid dimensions cannot construct/access a
-  // usable framebuffer, so returning safely verifies the guard as well.
-  RenderHostTime.withTimestamps([]) {
-    #expect(!renderer.render(&request, displaySnapshot: wrapperSnapshot()))
-    #expect(RenderHostTime.readCount == 0)
+  withTestDrawingScratch(for: PixelSize(width: 64, height: 64)) { scratch in
+    var request = wrapperRequest(framebuffer: nil, deadline: 10_100_000)
+    let renderer = Renderer(
+      clockFace: AnalyticalClockFace(
+        layoutMetrics: .init(size: PixelSize(width: 64, height: 64)),
+        configuration: .init(timeSource: .msf, theme: .standard, timeZone: .uk), theme: wrapperTheme),
+      scratch: scratch)
+    // Any attempted face checkpoint exhausts this empty script immediately.
+    // A nil request with otherwise valid dimensions cannot construct/access a
+    // usable framebuffer, so returning safely verifies the guard as well.
+    RenderHostTime.withTimestamps([]) {
+      #expect(!renderer.render(&request, displaySnapshot: wrapperSnapshot()))
+      #expect(RenderHostTime.readCount == 0)
+    }
+    #expect(request.framebuffer == nil)
+    #expect(request.width == 64 && request.height == 64)
   }
-  #expect(request.framebuffer == nil)
-  #expect(request.width == 64 && request.height == 64)
 }
 
 @Test("Renderer forwards a valid guarded framebuffer snapshot and future deadline to the configured face")
 func rendererValidRequest() {
-  let pixels = wrapperBuffer { framebuffer in
+  let pixels = wrapperBuffer { framebuffer, scratch in
     var request = wrapperRequest(framebuffer: framebuffer.baseAddress, deadline: 10_100_000)
     let originalPointer = request.framebuffer
     let renderer = Renderer(
       clockFace: AnalyticalClockFace(
         layoutMetrics: .init(size: PixelSize(width: 64, height: 64)),
-        configuration: .init(timeSource: .msf, theme: .standard, timeZone: .uk), theme: wrapperTheme))
+        configuration: .init(timeSource: .msf, theme: .standard, timeZone: .uk), theme: wrapperTheme),
+      scratch: scratch)
     // 64 clear rows + 4 indicator rows + (7 trace rows + 3 strokes)
     // + (8 bit rows + 6 glyphs) + 5 time + 10 date + 3 timezone glyphs.
     RenderHostTime.withTimestamps(Array(repeating: 10_000_000, count: 110)) {
@@ -67,12 +71,13 @@ func rendererValidRequest() {
   "Renderer forwards deadline equality and expiration so the first face checkpoint leaves all storage untouched",
   arguments: [UInt64(10_100_000), 10_100_001])
 func rendererExpiredDeadline(_ now: UInt64) {
-  let pixels = wrapperBuffer { framebuffer in
+  let pixels = wrapperBuffer { framebuffer, scratch in
     var request = wrapperRequest(framebuffer: framebuffer.baseAddress, deadline: 10_100_000)
     let renderer = Renderer(
       clockFace: AnalyticalClockFace(
         layoutMetrics: .init(size: PixelSize(width: 64, height: 64)),
-        configuration: .init(timeSource: .msf, theme: .standard, timeZone: .uk), theme: wrapperTheme))
+        configuration: .init(timeSource: .msf, theme: .standard, timeZone: .uk), theme: wrapperTheme),
+      scratch: scratch)
     // Exactly one read is allowed. Any later stage would exhaust the script.
     RenderHostTime.withTimestamps([now]) {
       #expect(!renderer.render(&request, displaySnapshot: wrapperSnapshot()))
@@ -84,12 +89,13 @@ func rendererExpiredDeadline(_ now: UInt64) {
 
 @Test("Renderer returns false after partial rendering and preserves the cancelled stages")
 func rendererPartialCancellation() {
-  let pixels = wrapperBuffer { framebuffer in
+  let pixels = wrapperBuffer { framebuffer, scratch in
     var request = wrapperRequest(framebuffer: framebuffer.baseAddress, deadline: 10_100_000)
     let renderer = Renderer(
       clockFace: AnalyticalClockFace(
         layoutMetrics: .init(size: PixelSize(width: 64, height: 64)),
-        configuration: .init(timeSource: .msf, theme: .standard, timeZone: .uk), theme: wrapperTheme))
+        configuration: .init(timeSource: .msf, theme: .standard, timeZone: .uk), theme: wrapperTheme),
+      scratch: scratch)
     RenderHostTime.withTimestamps(Array(repeating: 10_000_000, count: 68) + [10_100_000]) {
       #expect(!renderer.render(&request, displaySnapshot: wrapperSnapshot()))
       #expect(RenderHostTime.readCount == 69)
@@ -131,12 +137,14 @@ private func wrapperRequest(
     presentation_time_us: 10_001_000, deadline_us: deadline)
 }
 
-private func wrapperBuffer(_ render: (UnsafeMutableBufferPointer<UInt32>) -> Void) -> [UInt32] {
+private func wrapperBuffer(
+  _ render: (UnsafeMutableBufferPointer<UInt32>, UnsafeMutableBufferPointer<UInt8>) -> Void
+) -> [UInt32] {
   let prefix: [UInt32] = [0xdead_beef, 0xcafe_babe, 0x1122_3344, 0x5566_7788]
   let suffix: [UInt32] = [0x99aa_bbcc, 0xddee_ff00, 0xface_feed, 0xbaad_f00d]
   var storage = prefix + Array(repeating: wrapperSentinel, count: 4096) + suffix
-  storage.withUnsafeMutableBufferPointer { buffer in
-    render(UnsafeMutableBufferPointer(start: buffer.baseAddress!.advanced(by: 4), count: 4096))
+  storage.withTestDrawingBuffers(for: PixelSize(width: 64, height: 64)) { buffer, scratch in
+    render(UnsafeMutableBufferPointer(start: buffer.baseAddress!.advanced(by: 4), count: 4096), scratch)
   }
   #expect(Array(storage.prefix(4)) == prefix)
   #expect(Array(storage.suffix(4)) == suffix)
@@ -159,10 +167,11 @@ extension AnalyticalClockFace {
 
 @Test("Renderer rejects an expired context even when the face returns true")
 func rendererChecksContextStatus() {
-  let pixels = wrapperBuffer { buffer in
+  let pixels = wrapperBuffer { buffer, scratch in
     var request = wrapperRequest(framebuffer: buffer.baseAddress, deadline: 100)
     RenderHostTime.withTimestamps([100]) {
-      #expect(!Renderer(clockFace: StatusProbeFace()).render(&request, displaySnapshot: wrapperSnapshot()))
+      #expect(
+        !Renderer(clockFace: StatusProbeFace(), scratch: scratch).render(&request, displaySnapshot: wrapperSnapshot()))
       #expect(RenderHostTime.readCount == 1)
     }
   }

@@ -13,8 +13,6 @@ struct AnalogueClockFace: ClockFace {
   let theme: Theme
 
   init(size: PixelSize, configuration: ClockConfiguration) {
-    // The panel is at most 64 columns wide.
-    precondition(size.width <= 64)
     self.layoutMetrics = LayoutMetrics(size: size)
     self.configuration = configuration
     switch configuration.theme {
@@ -23,26 +21,30 @@ struct AnalogueClockFace: ClockFace {
     }
   }
 
-  private func drawDial(into context: inout DrawingContext, coverageRow: inout MutableSpan<UInt8>) -> Bool {
-    let centre = layoutMetrics.centre
+  private static func drawBackground(
+    into context: inout DrawingContext, layout: LayoutMetrics, theme: Theme
+  ) -> Bool {
+    context.fillColor = theme.backgroundColor
+    guard context.fillRect(context.contextFrame) else { return false }
+    let centre = layout.centre
     context.fillColor = theme.bezelColor
-    guard context.fillAntialiasedCircle(centre: centre, radius: layoutMetrics.dialRadius, coverageRow: &coverageRow)
+    guard context.fillAntialiasedCircle(centre: centre, radius: layout.dialRadius)
     else { return false }
 
     context.fillColor = theme.faceColor
-    guard context.fillAntialiasedCircle(centre: centre, radius: layoutMetrics.faceRadius, coverageRow: &coverageRow)
+    guard context.fillAntialiasedCircle(centre: centre, radius: layout.faceRadius)
     else { return false }
 
     context.fillColor = theme.markerColor
     for marker in 0..<12 {
       let major = marker % 3 == 0
-      let geometry = layoutMetrics.radialRectangle(
+      let geometry = layout.radialRectangle(
         angle: Float(marker) * (.tau / 12),
-        innerRadius: major ? layoutMetrics.majorMarkerInnerRadius : layoutMetrics.minorMarkerInnerRadius,
-        outerRadius: layoutMetrics.markerOuterRadius,
-        width: major ? layoutMetrics.majorMarkerWidth : layoutMetrics.minorMarkerWidth
+        innerRadius: major ? layout.majorMarkerInnerRadius : layout.minorMarkerInnerRadius,
+        outerRadius: layout.markerOuterRadius,
+        width: major ? layout.majorMarkerWidth : layout.minorMarkerWidth
       )
-      guard context.fillAntialiasedQuad(geometry, coverageRow: &coverageRow) else { return false }
+      guard context.fillAntialiasedQuad(geometry) else { return false }
     }
     return true
   }
@@ -53,38 +55,35 @@ struct AnalogueClockFace: ClockFace {
   ) -> Bool {
     guard drawingContext.contextSize == layoutMetrics.panelSize else { return false }
 
-    var row = InlineArray<64, UInt8>(repeating: 0)
-    var scratch = row.mutableSpan
-
-    drawingContext.fillColor = theme.backgroundColor
-    guard drawingContext.fillRect(drawingContext.contextFrame), drawDial(into: &drawingContext, coverageRow: &scratch)
-    else { return false }
+    guard Self.drawBackground(into: &drawingContext, layout: layoutMetrics, theme: theme) else { return false }
 
     let angles = HandAngles(snapshot: displaySnapshot.clockSnapshot)
     if let hour = angles.hour {
       drawingContext.fillColor = theme.hourHandColor
       let geometry = layoutMetrics.radialRectangle(angle: hour, dimensions: layoutMetrics.hourHand)
-      guard drawingContext.fillAntialiasedQuad(geometry, coverageRow: &scratch) else { return false }
+      let completed = drawingContext.fillAntialiasedQuad(geometry)
+      guard completed else { return false }
     }
 
     if let minute = angles.minute {
       drawingContext.fillColor = theme.minuteHandColor
       let geometry = layoutMetrics.radialRectangle(angle: minute, dimensions: layoutMetrics.minuteHand)
-      guard drawingContext.fillAntialiasedQuad(geometry, coverageRow: &scratch) else { return false }
+      let completed = drawingContext.fillAntialiasedQuad(geometry)
+      guard completed else { return false }
     }
 
     if let second = angles.second {
       drawingContext.fillColor = theme.secondHandColor
       let geometry = layoutMetrics.radialRectangle(angle: second, dimensions: layoutMetrics.secondHand)
-      guard drawingContext.fillAntialiasedQuad(geometry, coverageRow: &scratch) else { return false }
+      let completed = drawingContext.fillAntialiasedQuad(geometry)
+      guard completed else { return false }
     }
 
     if angles.hour != nil || angles.minute != nil || angles.second != nil {
       drawingContext.fillColor = theme.centreBossColor
-      guard
-        drawingContext.fillAntialiasedCircle(
-          centre: layoutMetrics.centre, radius: layoutMetrics.centreBossRadius, coverageRow: &scratch)
-      else { return false }
+      let completed = drawingContext.fillAntialiasedCircle(
+        centre: layoutMetrics.centre, radius: layoutMetrics.centreBossRadius)
+      guard completed else { return false }
     }
 
     if configuration.timeSource == .msf {
@@ -93,6 +92,7 @@ struct AnalogueClockFace: ClockFace {
     }
     return true
   }
+
 }
 
 extension AnalogueClockFace {

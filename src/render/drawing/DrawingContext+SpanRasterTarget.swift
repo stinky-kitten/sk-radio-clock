@@ -7,27 +7,14 @@
 //
 
 extension DrawingContext: SpanRasterTarget {
-  mutating func paintSpan(y: Int, from left: Int, to right: Int) -> Bool {
-    let alpha = UInt8(fillColor.alpha)
-    guard alpha > 0 else { return true }
-
-    if alpha == 255 {
-      return writeOpaqueSpan(y: y, from: left, to: right, color: fillColor)
-    }
-
-    return writeBlendedSpan(y: y, from: left, to: right, color: fillColor, effectiveAlpha: alpha)
-  }
-}
-
-extension DrawingContext: CoverageSpanRasterTarget {
   mutating func paintSpan(
     y: Int,
     from x: Int,
     to endX: Int,
     coverage: UInt8,
     operation: DrawingOperation
-  ) -> Bool {
-    guard coverage > 0 else { return true }
+  ) {
+    guard coverage > 0 else { return }
 
     let color: PixelColor32
     switch operation {
@@ -37,25 +24,26 @@ extension DrawingContext: CoverageSpanRasterTarget {
       color = strokeColor
     }
 
-    guard color.alpha > 0 else { return true }
+    let alpha = effectiveAlpha(coverage: coverage, paintAlpha: UInt8(color.alpha))
+    guard alpha > 0 else { return }
 
-    let effectiveAlpha = UInt8((UInt32(coverage) * UInt32(color.alpha) + 127) / 255)
-    guard effectiveAlpha > 0 else { return true }
-
-    if effectiveAlpha == 255 {
-      return writeOpaqueSpan(y: y, from: x, to: endX, color: color)
+    if alpha == 255 {
+      writeOpaqueSpan(y: y, from: x, to: endX, color: color)
+    } else {
+      writeBlendedSpan(y: y, from: x, to: endX, color: color, effectiveAlpha: alpha)
     }
-
-    return writeBlendedSpan(y: y, from: x, to: endX, color: color, effectiveAlpha: effectiveAlpha)
   }
 
+  #if SK_RADIO_CLOCK_CIRCLE_IN_SRAM
+    @section(".time_critical.drawing.variable_span")
+  #endif
   mutating func paintSpan(
     y: Int,
     from x: Int,
     coverage: Span<UInt8>,
     operation: DrawingOperation
-  ) -> Bool {
-    guard !coverage.isEmpty else { return true }
+  ) {
+    guard !coverage.isEmpty else { return }
 
     let color: PixelColor32
     switch operation {
@@ -65,23 +53,20 @@ extension DrawingContext: CoverageSpanRasterTarget {
       color = strokeColor
     }
 
-    guard color.alpha > 0 else { return true }
-    guard checkDeadline() else { return false }
+    let paintAlpha = UInt8(color.alpha)
+    guard paintAlpha > 0 else { return }
 
-    for offset in 0..<coverage.count {
-      let alpha = UInt8((UInt32(coverage[offset]) * UInt32(color.alpha) + 127) / 255)
-
+    let startOffset = y * contextSize.width + x
+    for index in 0..<coverage.count {
+      let alpha = effectiveAlpha(coverage: coverage[index], paintAlpha: paintAlpha)
       guard alpha > 0 else { continue }
 
-      let point = PixelPoint(x: x + offset, y: y)
-
-      if alpha == 255 {
-        _ = setPixel(at: point, to: color)
-      } else {
-        _ = blendPixel(at: point, to: color, withAlpha: alpha)
-      }
+      paintPixel(at: startOffset + index, to: color, withAlpha: alpha)
     }
-
-    return true
   }
+}
+
+/// Combines 8-bit geometric coverage and paint opacity, rounding to the nearest byte.
+func effectiveAlpha(coverage: UInt8, paintAlpha: UInt8) -> UInt8 {
+  UInt8((UInt32(coverage) * UInt32(paintAlpha) + 127) / 255)
 }
